@@ -29,8 +29,16 @@ pedido e a mensagem do WhatsApp são exatamente os do site (a mensagem só troca
    - **Android (Chrome)**: aparece o aviso "Instale o aplicativo"; toque em Instalar.
    - **iPhone (Safari)**: toque em Compartilhar e depois em "Adicionar à Tela de Início" (o app mostra o passo a passo).
 3. Para atualizar, envie a pasta `www/` nova. Quem já instalou recebe a versão nova na vez seguinte em que abrir o app.
+   A troca nunca acontece no meio de um pedido: com o pedido aberto, o app espera o cliente sair dele ou voltar
+   ao app mais tarde.
 
 O app funciona em qualquer endereço, inclusive dentro de uma pasta (ex.: `site.com/app/`).
+
+**Depois de publicar, não mude o endereço do app.** O celular reconhece o app instalado pelo endereço da página
+(o manifest não tem `id`). Se o endereço mudar, quem já instalou fica com um ícone antigo e precisa instalar de novo.
+
+Se o script do aplicativo não carregar (internet muito ruim na primeira visita, bloqueador), a página continua
+funcionando como o site comum, sem abas, e o pedido pelo WhatsApp funciona igual.
 
 ## Antes de mostrar ao dono da loja
 

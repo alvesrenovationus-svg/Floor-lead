@@ -18,7 +18,7 @@
     pt: {
       tHome: 'Início', tMenu: 'Cardápio', tOrder: 'Pedido', tStore: 'Loja', nav: 'Navegação do aplicativo',
       orderN: 'Pedido, {n} {w}', item: 'item', items: 'itens', close: 'Fechar',
-      instH: 'Instale o aplicativo', instP: 'O cardápio abre direto da tela inicial do celular, mesmo sem internet.', instB: 'Instalar',
+      instH: 'Instale o aplicativo', instP: 'O cardápio abre direto da tela inicial do celular, mesmo sem internet.', instPd: 'O cardápio abre direto do computador, em uma janela própria, mesmo sem internet.', instB: 'Instalar',
       barT: 'Instale o aplicativo', barS: 'Peça mais rápido na próxima vez.', barX: 'Fechar aviso',
       insT: 'Instalar o aplicativo', insOk: 'Entendi', ver: 'Versão {v}',
       iosIntro: 'No iPhone ou iPad, a instalação é feita pelo botão Compartilhar:',
@@ -41,7 +41,7 @@
     en: {
       tHome: 'Home', tMenu: 'Menu', tOrder: 'Order', tStore: 'Store', nav: 'App navigation',
       orderN: 'Order, {n} {w}', item: 'item', items: 'items', close: 'Close',
-      instH: 'Install the app', instP: 'The menu opens straight from your home screen, even offline.', instB: 'Install',
+      instH: 'Install the app', instP: 'The menu opens straight from your home screen, even offline.', instPd: 'The menu opens straight from your computer, in its own window, even offline.', instB: 'Install',
       barT: 'Install the app', barS: 'Order faster next time.', barX: 'Dismiss',
       insT: 'Install the app', insOk: 'Got it', ver: 'Version {v}',
       iosIntro: 'On iPhone or iPad, you install it with the Share button:',
@@ -123,7 +123,42 @@
     else { siteTheme.removeAttribute('media'); appTheme.media = 'not all'; }
   }
   var TAB_THEME = { home: null, menu: '#ffffff', store: '#16100b' };
+  /* o início fora da tela: fora do leitor de tela e do Tab (o palco do site marca alguns filhos como visíveis);
+     com o pedido em tela cheia por cima, o início também sai, para o palco parar de desenhar por trás */
+  var parked = false, settleN = 0, fullY = 0;
+  function park() {
+    var mz = $('#mz'); if (!mz) return;
+    var d = topDialog(), full = phone() && tab === 'home' && !!d && d.id === 'dOrder' && W.innerWidth < 700;
+    var was = H.classList.contains('eca-full'), off = phone() && (tab !== 'home' || full);
+    if (full && !was) fullY = W.scrollY || 0;            /* sem o início a página encolhe: a posição volta ao fechar */
+    H.classList.toggle('eca-full', full);
+    try { mz.inert = off; } catch (e) { /* navegador antigo */ }
+    if (was && !full && tab === 'home') jump(fullY);
+    if (parked && !off) settle();
+    parked = off;
+    if (was !== full) { W.dispatchEvent(new Event('resize')); W.dispatchEvent(new Event('scroll')); }
+  }
+  /* ao voltar ao início, o palco ainda está na posição de quando saiu e voltaria a animação de trás para frente:
+     ele fica escondido até chegar à posição certa (no máximo meio segundo) */
+  function settle() {
+    var ms = W.__moState, stage = $('#topo'), pin = $('#mz .mo-pin');
+    if (typeof ms !== 'function' || !stage || !pin || !W.requestAnimationFrame) return;
+    try { if (ms().st) return; } catch (e) { return; }
+    var n = ++settleN, t0 = Date.now();
+    H.classList.add('eca-settle');
+    (function f() {
+      if (n !== settleN) return;
+      var tgt = 0, p = 0;
+      try {
+        var top0 = stage.getBoundingClientRect().top + W.scrollY, span = Math.max(1, stage.offsetHeight - (pin.offsetHeight || W.innerHeight));
+        tgt = Math.min(1, Math.max(0, (W.scrollY - top0) / span)); p = +ms().p || 0;
+      } catch (e) { p = tgt; }
+      if (Math.abs(p - tgt) < 0.01 || Date.now() - t0 > 500 || tab !== 'home') H.classList.remove('eca-settle');
+      else W.requestAnimationFrame(f);
+    })();
+  }
   function syncTheme() {
+    park();
     var d = topDialog();
     if (d && d.id === 'dOrder' && W.innerWidth < 700) theme('#ffffff');   /* pedido em tela cheia */
     else if (d && phone()) theme('#16100b');                              /* folha sobre a página escurecida */
@@ -368,6 +403,11 @@
         e.preventDefault();
         var el = D.getElementById(id), first = id === 'topo' || id === 'cardapio' || id === 'como';
         go(tg, first || !el ? 0 : el);
+        /* "Pular para o cardápio": o foco vai junto, senão fica no link por cima da busca */
+        if (a.classList.contains('skip') && el) afterBack(function () {
+          if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+          try { el.focus({ preventScroll: true }); } catch (x) { el.focus(); }
+        });
       }
       return;
     }
@@ -396,7 +436,7 @@
 
   /* ---------- idioma ---------- */
   function texts() {
-    $$('[data-at]').forEach(function (e) { var k = e.dataset.at; e.textContent = tx(k, k === 'ver' ? { v: e.dataset.v || '' } : null); });
+    $$('[data-at]').forEach(function (e) { var k = e.dataset.at; if (k === 'instP' && !phone()) k = 'instPd'; e.textContent = tx(k, k === 'ver' ? { v: e.dataset.v || '' } : null); });
     $$('[data-ata]').forEach(function (e) { e.dataset.ata.split(',').forEach(function (p) { var a = p.split(':'); e.setAttribute(a[0], tx(a[1])); }); });
     badge();
     if ($('#dInst[open]')) fillInstall();
@@ -436,7 +476,13 @@
   function snooze(days) { store.set(SNOOZE, Date.now() + days * DAY); bar(false); }
   function bar(on) {
     var e = $('#ibar'); if (!e) return;
-    e.hidden = !on; H.classList.toggle('has-ibar', !!on);
+    if (!on && e.contains(D.activeElement)) { var h = $('.tab[data-tab=home]'); if (h) h.focus(); }
+    e.hidden = !on;
+    /* com letra maior o aviso cresce: o espaço guardado para ele acompanha a altura de verdade */
+    if (on && !e.__ro && W.ResizeObserver) {
+      e.__ro = new ResizeObserver(function () { if (e.offsetHeight) H.style.setProperty('--ibh', e.offsetHeight + 'px'); });
+      e.__ro.observe(e);
+    } H.classList.toggle('has-ibar', !!on);
   }
   function offer() {
     var card = $('#instc'); if (card) card.hidden = !canOffer();
@@ -564,7 +610,7 @@
     if (id === 'pedido' && isNew) { var o = $('.tab[data-tab="order"]'); if (o) setTimeout(function () { o.click(); }, 0); }
     try { new MutationObserver(orderSync).observe($('#oSteps'), { childList: true }); } catch (e) { /* sem observador */ }
     syncTheme();
-    try { phoneMq.addEventListener('change', function () { ownScroll(); W.dispatchEvent(new Event('resize')); syncTheme(); }); } catch (e) { /* navegador antigo */ }
+    try { phoneMq.addEventListener('change', function () { ownScroll(); W.dispatchEvent(new Event('resize')); syncTheme(); texts(); }); } catch (e) { /* navegador antigo */ }
     if (SB) {
       /* no início a cor muda com a rolagem do palco: os ícones da barra de status acompanham */
       try { new MutationObserver(bars).observe(siteTheme, { attributes: true, attributeFilter: ['content'] }); } catch (e) { /* sem observador */ }

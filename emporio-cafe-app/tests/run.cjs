@@ -999,6 +999,62 @@ group('tamanhos de tela', async () => {
   }
 });
 
+group('revisão: acessibilidade, palco do início e telas estreitas', async () => {
+  const m = JSON.parse(fs.readFileSync(path.join(WWW, 'manifest.webmanifest'), 'utf8'));
+  check('app instalado pode girar a tela (sem trava de retrato)', !('orientation' in m) || m.orientation === 'any', m.orientation);
+  check('sem JavaScript a página volta a ser o site comum', /<noscript><style>[^<]*html\.app \.tabs[^<]*display:none/.test(fs.readFileSync(path.join(WWW, 'index.html'), 'utf8')));
+
+  let { page, ctx, errs } = await open();
+  check('início: a zona do início não está "inerte"', (await page.evaluate(() => document.querySelector('#mz').inert)) === false);
+  await page.focus('.skip'); await page.keyboard.press('Enter'); await page.waitForTimeout(400);
+  check('"Pular para o cardápio" abre o cardápio e leva o foco junto', (await tabOf(page)) === 'menu' && (await page.evaluate(() => document.activeElement && document.activeElement.id)) === 'cardapio');
+  check('cardápio: o início escondido sai do leitor de tela e do Tab (inert)', await page.evaluate(() => document.querySelector('#mz').inert === true));
+  await page.waitForTimeout(500);
+  /* voltar ao início não pode mostrar a animação andando de trás para frente */
+  const smp = await page.evaluate(() => new Promise(res => {
+    const out = [], kid = document.querySelector('#mz .mo-pin').firstElementChild, H = document.documentElement;
+    document.querySelector('.tab[data-tab="home"]').click();
+    const t0 = performance.now();
+    (function f() { const shown = H.dataset.tab === 'home' && getComputedStyle(kid).opacity !== '0'; out.push([shown, window.__moState().p]); if (performance.now() - t0 < 900) requestAnimationFrame(f); else res(out); })();
+  }));
+  const bad = smp.filter(x => x[0] && x[1] > 0.05);
+  check('volta ao início sem "rebobinar" o palco', bad.length === 0 && smp[smp.length - 1][0], { quadros: smp.length, ruins: bad.slice(0, 3) });
+  check('volta ao início: zona do início ativa de novo', await page.evaluate(() => document.querySelector('#mz').inert === false));
+  /* pedido em tela cheia: o palco para por trás e a rolagem volta ao fechar */
+  await page.evaluate(() => window.scrollTo({ top: 300, behavior: 'instant' })); await page.waitForTimeout(400);
+  await page.click('.tab[data-tab="order"]'); await page.waitForSelector('#dOrder[open]'); await page.waitForTimeout(400);
+  check('pedido em tela cheia: o início sai de trás (palco para de desenhar)', await page.evaluate(() => document.documentElement.classList.contains('eca-full') && document.querySelector('#mz').getBoundingClientRect().top < -100000));
+  await page.keyboard.press('Escape'); await page.waitForTimeout(700);
+  check('fechar o pedido devolve o início no mesmo lugar', await page.evaluate(() => !document.documentElement.classList.contains('eca-full') && Math.abs(window.scrollY - 300) < 3), await page.evaluate(() => window.scrollY));
+  check('sem erros no console (revisão)', errs.length === 0, errs.slice(0, 3));
+  await ctx.close();
+
+  ({ page, ctx, errs } = await open({ w: 280, h: 606 }));
+  await tapTab(page, 'store'); await page.waitForTimeout(300);
+  const lim = await page.evaluate(() => ({ iw: innerWidth, sw: document.documentElement.scrollWidth, tb: document.querySelector('#tabs').getBoundingClientRect().bottom, ih: innerHeight }));
+  check('tela de 280px: aba Loja cabe na tela e a barra de abas fica visível', lim.iw === 280 && lim.sw <= 280 && lim.tb <= lim.ih + 1, lim);
+  const lb = await rect(page, '.atop [data-lang="pt"]');
+  check('aba Loja: botões PT/EN com 44px de largura', lb && lb.w >= 44, lb);
+  await ctx.close();
+
+  ({ page, ctx, errs } = await open({ w: 390, h: 450 }));
+  await page.click('.tab[data-tab="order"]'); await page.waitForSelector('#dOrder[open]'); await page.waitForTimeout(300);
+  check('teclado aberto (tela baixa): o indicador de etapas sai para sobrar espaço', !(await vis(page, '#oSteps')));
+  await ctx.close();
+
+  ({ page, ctx, errs } = await open({ w: 844, h: 390 }));
+  const t = await rect(page, '#tabs');
+  check('celular deitado: barra de abas mais baixa (48px)', t && t.h <= 50, t);
+  await ctx.close();
+
+  ({ page, ctx, errs } = await open({ w: 1280, h: 800 }));
+  if (await vis(page, '#instc')) {
+    const c = await rect(page, '#instc');
+    check('computador: cartão de instalar do tamanho de um cartão, com texto de computador', c.w <= 620 && /computador/.test(await page.textContent('#instc p')), c);
+  } else check('computador: cartão de instalar escondido', true);
+  await ctx.close();
+});
+
 group('computador (1280px): o site fica como é', async () => {
   const { page, ctx, errs } = await open({ w: 1280, h: 800 });
   check('sem barra de abas nem cabeçalho de aba', !(await vis(page, '#tabs')) && !(await vis(page, '.atop')));

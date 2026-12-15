@@ -173,7 +173,9 @@ function transform(html, o) {
   html = html.replace(/<meta name="viewport"[^>]*>/i, '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">');
   if (!html.includes('viewport-fit=cover')) fail('o site não tem <meta name="viewport">');
   html = html.replace(/<link rel="icon"[^>]*>\s*/gi, '');
-  html = insertBefore(html, '</head>', o.head, 'as marcações do aplicativo');
+  /* sem JavaScript a página fica como o site comum (sem abas mortas cobrindo o aviso do site) */
+  const noJs = '<noscript><style>html.app .tabs,html.app .atop,html.app .ibar{display:none!important}html.app main,html.app footer{display:block!important}</style></noscript>';
+  html = insertBefore(html, '</head>', o.head + '\n' + noJs, 'as marcações do aplicativo');
   html = insertBefore(html, '<section class="band how" id="como">', fill(sl['store-header']), 'o cabeçalho da aba Loja');
   html = insertBefore(html, '<section class="band faq" id="duvidas">', fill(sl['install-card']), 'o cartão de instalação');
   html = insertBefore(html, '<button class="fab"', fill(sl.shell), 'a barra de abas');
@@ -242,7 +244,6 @@ const manifest = {
   start_url: './',
   scope: './',
   display: 'standalone',
-  orientation: 'portrait',
   background_color: cfg.backgroundColor,
   theme_color: cfg.themeColor,
   categories: cfg.categories,
