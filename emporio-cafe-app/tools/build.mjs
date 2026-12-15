@@ -212,7 +212,14 @@ const headPwa = [
   preload,
   `<link rel="stylesheet" href="${cssName}">`
 ].filter(Boolean).join('\n');
-const page = transform(extracted, { logo: logoRel, icon: 'icons/icon-192.png', head: headPwa, tail: `<script src="${jsName}"></script>`, sw: 'sw.js' });
+/* se o script do aplicativo não carregar (uma falha de rede, navegador muito antigo), a página volta a ser o site
+   comum, com tudo à vista, em vez de ficar presa na primeira tela */
+const guard = `<script data-eca="guard">document.addEventListener('DOMContentLoaded',function(){setTimeout(function(){var h=document.documentElement;if(!h.classList.contains('eca-on'))h.classList.remove('app')},0)})</script>`;
+/* marca da página: o app compara com a do service worker para saber se o que está na tela já é a versão nova */
+const stamp = html => html.replace(' data-app-v="', ` data-page="${sha(Buffer.from(html), 12)}" data-app-v="`);
+const page = stamp(transform(extracted, { logo: logoRel, icon: 'icons/icon-192.png', head: headPwa, tail: `<script src="${jsName}"></script>\n${guard}`, sw: 'sw.js' }));
+const pageId = (page.match(/ data-page="([0-9a-f]+)"/) || [])[1];
+if (!pageId) fail('não consegui marcar a versão da página');
 files.set('index.html', Buffer.from(page));
 
 /* capturas de tela para a janela de instalação do Android (opcionais: src/screens/*.png) */
@@ -224,8 +231,9 @@ if (fs.existsSync(scrDir)) for (const f of fs.readdirSync(scrDir).filter(f => /\
   screens.push({ src: 'screens/' + f, sizes: `${m.width}x${m.height}`, type: 'image/' + (m.format === 'jpg' ? 'jpeg' : m.format), form_factor: m.width > m.height ? 'wide' : 'narrow' });
 }
 
+/* sem "id": ele passa a ser o endereço de abertura (a pasta do app). Um id relativo valeria para o domínio inteiro,
+   e dois apps no mesmo domínio seriam tratados como um só */
 const manifest = {
-  id: './',
   name: cfg.name,
   short_name: cfg.shortName,
   description: cfg.description,
@@ -252,9 +260,10 @@ files.set('manifest.webmanifest', Buffer.from(JSON.stringify(manifest, null, 2))
 /* service worker: a versão muda sempre que qualquer arquivo muda */
 const skipPrecache = f => f === 'sw.js' || f.startsWith('screens/') || (f.startsWith('icons/') && !/icon-192|favicon-32|apple-touch/.test(f));
 const precache = [...files.keys()].filter(f => !skipPrecache(f)).sort();
-const version = cfg.version + '-' + sha(Buffer.concat(precache.map(f => Buffer.concat([Buffer.from(f), files.get(f)]))), 12);
-const sw = rd('src/sw.js').replace('__VERSION__', () => version).replace('__PRECACHE__', () => JSON.stringify(precache));
-if (/__VERSION__|__PRECACHE__/.test(sw)) fail('src/sw.js perdeu as marcas __VERSION__/__PRECACHE__');
+/* a versão muda quando muda qualquer arquivo guardado ou o próprio service worker */
+const version = cfg.version + '-' + sha(Buffer.concat([Buffer.from(rd('src/sw.js')), ...precache.map(f => Buffer.concat([Buffer.from(f), files.get(f)]))]), 12);
+const sw = rd('src/sw.js').replace('__VERSION__', () => version).replace('__PAGE__', () => pageId).replace('__PRECACHE__', () => JSON.stringify(precache));
+if (/__VERSION__|__PAGE__|__PRECACHE__/.test(sw)) fail('src/sw.js perdeu as marcas __VERSION__/__PAGE__/__PRECACHE__');
 files.set('sw.js', Buffer.from(sw));
 
 fs.rmSync(OUT, { recursive: true, force: true });
@@ -267,7 +276,7 @@ for (const [rel, buf] of files) {
 
 /* --- dist/ : prévia em arquivo único (mesmas abas, tudo embutido) --- */
 const headOne = `<link rel="icon" href="${logoUri}">\n<style>\n${appCss}</style>`;
-const one = transform(original, { logo: logoUri, icon: logoUri, head: headOne, tail: `<script>\n${appJs.replace(/<\/script/gi, '<\\/script')}</script>`, sw: '' });
+const one = transform(original, { logo: logoUri, icon: logoUri, head: headOne, tail: `<script>\n${appJs.replace(/<\/script/gi, '<\\/script')}</script>\n${guard}`, sw: '' });
 fs.mkdirSync(DIST, { recursive: true });
 const oneName = `${slug(cfg.name).split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join('-')}-app-previa.html`;
 fs.writeFileSync(path.join(DIST, oneName), one);

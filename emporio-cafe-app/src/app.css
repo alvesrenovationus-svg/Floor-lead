@@ -84,6 +84,29 @@ html.app .ibar[hidden],html.app:not([data-tab=home]) .ibar,html.app body.has-car
 .ibar .x{width:44px;height:44px;border:0;background:none;color:var(--mute)}
 html.app.has-ibar .mo-foot{bottom:calc(var(--tabh) + 84px + var(--sab))}
 html.app.has-ibar .mo-c2b{bottom:calc(var(--tabh) + 164px + var(--sab))}
+/* o fim do início não fica atrás do aviso */
+html.app.has-ibar .mk{padding-bottom:calc(8vh + 78px + var(--tabh) + var(--sab))}
+
+/* topo do início: marca e idioma descem abaixo da barra de status, como nas outras abas */
+html.app .mo-hd{top:var(--sat)}
+html.app .mo-hello{top:calc(var(--hd) + 6px + var(--sat))}
+
+/* celular deitado: nada fica atrás do entalhe nem dos cantos arredondados */
+html.app body{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
+html.app .fab{left:calc(12px + env(safe-area-inset-left,0px));right:calc(12px + env(safe-area-inset-right,0px))}
+html.app .ibar{left:calc(10px + env(safe-area-inset-left,0px));right:calc(10px + env(safe-area-inset-right,0px))}
+}
+/* telas estreitas (menos de 360px): o aviso de instalar fica em uma linha só */
+@media(max-width:359px){
+html.app .ibar{grid-template-columns:minmax(0,1fr) auto 44px;padding-left:14px}
+.ibar img,.ibar small{display:none}
+}
+/* celular deitado: não há altura para o aviso sem cobrir o início */
+@media(max-width:999px) and (max-height:520px){
+html.app .ibar{display:none}
+html.app.has-ibar .mo-foot{bottom:calc(var(--tabh) + 14px + var(--sab))}
+html.app.has-ibar .mo-c2b{bottom:calc(var(--tabh) + 94px + var(--sab))}
+html.app.has-ibar .mk{padding-bottom:calc(8vh + var(--tabh) + var(--sab))}
 }
 
 /* ---------- pedido em tela cheia no celular (a folha do item continua subindo de baixo) ---------- */

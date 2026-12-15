@@ -21,8 +21,8 @@
       instH: 'Instale o aplicativo', instP: 'O cardápio abre direto da tela inicial do celular, mesmo sem internet.', instB: 'Instalar',
       barT: 'Instale o aplicativo', barS: 'Peça mais rápido na próxima vez.', barX: 'Fechar aviso',
       insT: 'Instalar o aplicativo', insOk: 'Entendi', ver: 'Versão {v}',
-      iosIntro: 'No iPhone, a instalação é feita pelo botão Compartilhar:',
-      ios1: 'Toque em <b>Compartilhar</b> {share} na barra do navegador.',
+      iosIntro: 'No iPhone ou iPad, a instalação é feita pelo botão Compartilhar:',
+      ios1: 'Toque em <b>Compartilhar</b> {share}. Se o botão não aparecer, toque antes em <b>•••</b> (o menu do navegador).',
       ios2: 'Role a lista e toque em <b>Adicionar à Tela de Início</b> {plus}.',
       ios3: 'Toque em <b>Adicionar</b>. O ícone do Empório Café aparece na tela inicial.',
       andIntro: 'No Android, a instalação é feita pelo menu do navegador:',
@@ -32,6 +32,9 @@
       deskIntro: 'No computador, a instalação é feita pela barra de endereço:',
       desk1: 'Clique no ícone de instalar {inst}, no fim da barra de endereço.',
       desk2: 'Confirme em <b>Instalar</b>. O Empório Café abre em uma janela própria.',
+      macIntro: 'No Safari do Mac, a instalação é feita pelo menu Arquivo:',
+      mac1: 'No menu <b>Arquivo</b>, clique em <b>Adicionar ao Dock</b>.',
+      mac2: 'Confirme em <b>Adicionar</b>. O Empório Café abre em uma janela própria.',
       inapp: 'Esta página foi aberta dentro de outro aplicativo (Instagram, Facebook ou WhatsApp). Para instalar, toque no menu {dots} e escolha <b>Abrir no navegador</b>. Depois, toque em Instalar de novo.',
       installed: 'Aplicativo instalado', offline: 'Sem internet. O cardápio continua disponível.', online: 'Conexão restabelecida.'
     },
@@ -41,8 +44,8 @@
       instH: 'Install the app', instP: 'The menu opens straight from your home screen, even offline.', instB: 'Install',
       barT: 'Install the app', barS: 'Order faster next time.', barX: 'Dismiss',
       insT: 'Install the app', insOk: 'Got it', ver: 'Version {v}',
-      iosIntro: 'On iPhone, you install it with the Share button:',
-      ios1: 'Tap <b>Share</b> {share} in the browser bar.',
+      iosIntro: 'On iPhone or iPad, you install it with the Share button:',
+      ios1: 'Tap <b>Share</b> {share}. If you do not see it, tap <b>•••</b> (the browser menu) first.',
       ios2: 'Scroll the list and tap <b>Add to Home Screen</b> {plus}.',
       ios3: 'Tap <b>Add</b>. The Empório Café icon appears on your home screen.',
       andIntro: 'On Android, you install it from the browser menu:',
@@ -52,6 +55,9 @@
       deskIntro: 'On a computer, you install it from the address bar:',
       desk1: 'Click the install icon {inst} at the end of the address bar.',
       desk2: 'Confirm with <b>Install</b>. Empório Café opens in its own window.',
+      macIntro: 'In Safari on a Mac, you install it from the File menu:',
+      mac1: 'In the <b>File</b> menu, click <b>Add to Dock</b>.',
+      mac2: 'Confirm with <b>Add</b>. Empório Café opens in its own window.',
       inapp: 'This page was opened inside another app (Instagram, Facebook or WhatsApp). To install, tap the menu {dots} and choose <b>Open in browser</b>. Then tap Install again.',
       installed: 'App installed', offline: 'No internet. The menu is still available.', online: 'Back online.'
     }
@@ -78,7 +84,12 @@
   };
   var IOS = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
   var ANDROID = /Android/i.test(ua);
-  var INAPP = /(Instagram|FBAN|FBAV|FB_IAB|FBIOS|Line\/|MicroMessenger|Snapchat|TikTok|musical_ly|Pinterest)/i.test(ua) || (ANDROID && /; wv\)/.test(ua) && !NATIVE);
+  /* aberto dentro de outro aplicativo: lá não existe "adicionar à tela inicial". No iPhone, navegador de verdade
+     (Safari, Chrome, Firefox, Edge) sempre se identifica com "Safari/"; as telas embutidas dos aplicativos, não */
+  var INAPP = /(Instagram|FBAN|FBAV|FB_IAB|FBIOS|Line\/|MicroMessenger|Snapchat|TikTok|musical_ly|Pinterest|Barcelona|LinkedInApp|Twitter)/i.test(ua) ||
+    (IOS && !/Safari\//.test(ua)) || (ANDROID && /; wv\)/.test(ua) && !NATIVE);
+  var MACSAFARI = !IOS && /Macintosh/.test(ua) && /Safari\//.test(ua) && !/Chrome|Chromium|Edg\//.test(ua);
+  var FFDESK = !IOS && !ANDROID && /Firefox\//.test(ua);          /* no computador, o Firefox não instala aplicativos */
   if (NATIVE) H.classList.add('native');
   var markStandalone = function () { H.classList.toggle('standalone', isStandalone()); };
   markStandalone();
@@ -113,7 +124,9 @@
   }
   var TAB_THEME = { home: null, menu: '#ffffff', store: '#16100b' };
   function syncTheme() {
-    if ($('#dOrder[open]') || $('#dInst[open]') || $('#dCred[open]')) theme('#ffffff');
+    var d = topDialog();
+    if (d && d.id === 'dOrder' && W.innerWidth < 700) theme('#ffffff');   /* pedido em tela cheia */
+    else if (d && phone()) theme('#16100b');                              /* folha sobre a página escurecida */
     else theme(phone() ? TAB_THEME[tab] : null);
     bars();
   }
@@ -197,19 +210,33 @@
   }
 
   /* ---------- histórico: o botão Voltar do aparelho fecha folhas, volta etapas e volta para o início ---------- */
-  var hist = { ok: true, depth: 0, pendingBack: 0, queue: [] };
+  var hist = { ok: true, pendingBack: 0, queue: [], then: null };
   var st = function () { var s = null; try { s = history.state; } catch (e) { /* sem acesso */ } return s && s.eca ? s : null; };
   function hPush(o) { try { o.eca = 1; history.pushState(o, ''); } catch (e) { hist.ok = false; } }
   function hReplace(o) { try { o.eca = 1; history.replaceState(o, ''); } catch (e) { hist.ok = false; } }
-  function hBack() { if (!hist.ok) return; hist.pendingBack++; try { history.back(); } catch (e) { hist.pendingBack--; } }
+  function hBack(n) { if (!hist.ok) return; hist.pendingBack++; try { history.go(-(n || 1)); } catch (e) { hist.pendingBack--; } }
   /* faz algo só depois que um "voltar" pedido pelo app terminar */
   function afterBack(fn) { if (hist.pendingBack > 0) hist.queue.push(fn); else fn(); }
+  /* o que ficou esperando roda um de cada vez: se um deles pedir outro "voltar", o resto espera de novo */
+  function flush() { while (hist.queue.length && hist.pendingBack === 0) hist.queue.shift()(); }
+
+  /* a rolagem é do app (cada aba guarda a sua): no celular o navegador não mexe nela ao voltar no histórico.
+     Como ele também deixa de devolver a posição depois de recarregar, o app guarda e devolve */
+  var POS = 'eca-pos';
+  function ownScroll() { try { history.scrollRestoration = phone() ? 'manual' : 'auto'; } catch (e) { /* navegador antigo */ } }
+  function savePos() {
+    if (!phone()) return;
+    pos[tab] = W.scrollY || 0;
+    try { sessionStorage.setItem(POS, JSON.stringify({ tab: tab, pos: pos })); } catch (e) { /* modo privado */ }
+  }
+  W.addEventListener('pagehide', savePos);
+  D.addEventListener('visibilitychange', function () { if (D.hidden) savePos(); });
 
   function go(name, y) {
     if (TABS.indexOf(name) < 0) return;
     if (!phone()) { show(name, y); return; }
-    if (name === tab) { if (y == null) y = 0; show(name, y); return; }
     afterBack(function () {
+      if (name === tab) { show(name, y == null ? 0 : y); return; }
       var s = st() || { tab: tab, d: 0 }, base = s.base || s.tab;
       if (!hist.ok) { show(name, y); return; }
       if ((s.d || 0) === 0) { hPush({ tab: name, d: 1, base: s.tab }); show(name, y); }
@@ -219,9 +246,16 @@
   }
 
   /* ---------- folhas (item, pedido, créditos, instalar) entram no histórico ---------- */
-  var dialogs = [], closingByPop = false;
-  function topDialog() { for (var i = dialogs.length - 1; i >= 0; i--) if (dialogs[i].open) return dialogs[i]; return null; }
+  var dialogs = [], opened = [], closingByPop = false;
+  /* a folha de cima é a que abriu por último */
+  function topDialog() {
+    var i;
+    for (i = opened.length - 1; i >= 0; i--) if (opened[i].open) return opened[i];
+    for (i = dialogs.length - 1; i >= 0; i--) if (dialogs[i].open) return dialogs[i];
+    return null;
+  }
   function onOpen(d) {
+    opened = opened.filter(function (x) { return x !== d && x.open; }); opened.push(d);
     syncTheme();
     if (!hist.ok) return;
     afterBack(function () {
@@ -232,10 +266,11 @@
     });
   }
   function onClose(d) {
+    opened = opened.filter(function (x) { return x !== d && x.open; });
     syncTheme();
     if (closingByPop || !hist.ok) return;
     var s = st();
-    if (s && s.dlg === d.id) hBack();
+    if (s && s.dlg === d.id) hBack((s.step || 0) + 1);       /* saem a entrada da folha e as das etapas */
   }
   function wire(d) {
     if (!d || d.__eca) return; d.__eca = 1; dialogs.push(d);
@@ -243,7 +278,28 @@
     d.showModal = function () { var was = d.open; var r = sm.apply(d, arguments); if (!was) onOpen(d); return r; };
     d.addEventListener('close', function () { onClose(d); });
   }
-  /* no pedido, "voltar" primeiro volta uma etapa (o mesmo que tocar em Voltar na tela) */
+  /* etapa do pedido na tela: 0 pedido, 1 dados, 2 conferência, 3 enviado (lida do indicador de etapas do site) */
+  function orderStep() {
+    var d = $('#dOrder'); if (!d || !d.open) return -1;
+    var li = $$('#oSteps li', d);
+    for (var i = 0; i < li.length; i++) if (li[i].classList.contains('on')) return i;
+    return li.length ? 3 : 0;
+  }
+  /* cada etapa que a pessoa avança (com um toque) ganha a sua entrada no histórico. Assim o Voltar do aparelho
+     volta uma etapa por vez sem o app criar entradas na hora do Voltar: o Chrome trata isso como armadilha e,
+     no Voltar seguinte, pula o app inteiro */
+  function orderSync() {
+    if (!hist.ok) return;
+    afterBack(function () {
+      var s = st(), now = orderStep();
+      if (!s || s.dlg !== 'dOrder' || now < 0) return;
+      var cur = s.step || 0;
+      if (now === 3) now = 0;                                  /* pedido enviado: o Voltar só fecha a folha */
+      if (now > cur) for (var i = cur + 1; i <= now; i++) hPush({ tab: s.tab, d: s.d + i - cur, base: s.base, dlg: 'dOrder', under: '', step: i });
+      else if (now < cur) hBack(cur - now);
+    });
+  }
+  /* no pedido, "voltar" volta uma etapa (o mesmo que tocar em Voltar na tela) */
   function orderStepBack() {
     var d = $('#dOrder'); if (!d || !d.open) return false;
     var b = $('#oFoot [data-act="toCart"], #oFoot .bk[data-act="toCk"]', d);
@@ -256,7 +312,7 @@
     if (AP && AP.addListener) AP.addListener('backButton', function (e) {
       var d = topDialog(), s = st();
       /* folha aberta sem etapa no histórico: volta uma etapa do pedido ou fecha */
-      if (d && (!s || s.dlg !== d.id)) { if (!(d.id === 'dOrder' && orderStepBack())) d.close(); return; }
+      if (d && (!s || s.dlg !== d.id)) { if (!(d.id === 'dOrder' && orderStep() < 3 && orderStepBack())) d.close(); return; }
       if ((e && e.canGoBack) || (s && s.d > 0)) { history.back(); return; }
       /* no início não há para onde voltar: o app vai para o fundo, com o pedido guardado */
       try { if (AP.minimizeApp) AP.minimizeApp(); else if (AP.exitApp) AP.exitApp(); } catch (x) { /* fica aberto */ }
@@ -266,16 +322,34 @@
     var mine = hist.pendingBack > 0;
     if (mine) hist.pendingBack--;
     var s = st(), d = topDialog();
-    if (d && (!s || s.dlg !== d.id)) {
-      if (!mine && d.id === 'dOrder' && orderStepBack()) {
-        /* voltou uma etapa: a folha continua aberta, então a entrada dela volta para o histórico */
-        hPush({ tab: tab, d: ((s && s.d) || 0) + 1, base: (s && (s.base || s.tab)) || tab, dlg: d.id, under: '' });
-      } else { closingByPop = true; try { d.close(); } finally { closingByPop = false; } }
+    if (d && (!s || s.dlg !== d.id)) { closingByPop = true; try { d.close(); } finally { closingByPop = false; } }
+    else if (d && d.id === 'dOrder') {
+      /* a tela acompanha a etapa desta entrada (o mesmo que tocar em Voltar na folha); nada entra no histórico aqui */
+      var want = s.step || 0, now = orderStep(), n = 3;
+      if (now === 3) now = 0;
+      if (now < want) hBack(want - now);                       /* "avançar" do navegador: a tela não pula etapas sozinha */
+      else while (n-- && orderStep() < 3 && orderStep() > want && orderStepBack()) { /* uma etapa por vez */ }
     }
     if (s && s.tab && s.tab !== tab && !topDialog()) show(s.tab);
     if (hist.then) { var f = hist.then; hist.then = null; f(); }
-    if (hist.pendingBack === 0) { var q = hist.queue; hist.queue = []; q.forEach(function (fn) { fn(); }); }
+    flush();
     syncTheme();
+  });
+  /* um endereço com #atalho chegou com o app já aberto (atalho do ícone, link do WhatsApp): a entrada que o
+     navegador criou sai do histórico e quem troca de tela é o app */
+  W.addEventListener('hashchange', function () {
+    if (!phone() || !location.hash || !hist.ok) return;
+    var id = ''; try { id = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* endereço com % solto */ }
+    var t = tabOfId(id);
+    if (!t && id !== 'pedido') return;
+    var el = D.getElementById(id), top0 = id === 'topo' || id === 'cardapio' || id === 'como';
+    hBack();
+    afterBack(function () {
+      var d = topDialog();
+      if (id === 'pedido') { var o = $('.tab[data-tab="order"]'); if (!d && o) o.click(); return; }
+      if (d) d.close();
+      afterBack(function () { go(t, top0 || !el ? 0 : el); });
+    });
   });
 
   /* ---------- cliques: abas, âncoras do site e atalhos de dentro do pedido ---------- */
@@ -288,7 +362,8 @@
     if (g) { if (tab !== 'menu') go('menu', D.getElementById(g.dataset.go) || pos.menu); return; }   /* já abre na categoria; o site confirma a posição logo depois */
     var a = t.closest('a[href^="#"]');
     if (a) {
-      var id = decodeURIComponent(a.getAttribute('href').slice(1)), tg = tabOfId(id);
+      var id = ''; try { id = decodeURIComponent(a.getAttribute('href').slice(1)); } catch (x) { /* endereço com % solto */ }
+      var tg = tabOfId(id);
       if (tg) {
         e.preventDefault();
         var el = D.getElementById(id), first = id === 'topo' || id === 'cardapio' || id === 'como';
@@ -298,9 +373,17 @@
     }
     /* "Ver cardápio", "Adicionar mais itens" e "Fazer novo pedido" fecham a folha e levam ao cardápio */
     var c = t.closest('#dOrder [data-act="close"]');
-    if (c && !c.classList.contains('x')) afterClose(function () { go('menu'); });
+    if (c && !c.classList.contains('x')) {
+      /* espera a folha fechar de verdade (e o "voltar" dela terminar); quem já está no cardápio fica onde estava */
+      var od = $('#dOrder'), done = false;
+      var fin = function () {
+        if (done) return; done = true; od.removeEventListener('close', fin);
+        afterBack(function () { if (tab !== 'menu') go('menu'); });
+      };
+      od.addEventListener('close', fin);
+      setTimeout(function () { if (!done && od.open) { done = true; od.removeEventListener('close', fin); } else if (!done) fin(); }, 400);
+    }
   }, true);
-  function afterClose(fn) { setTimeout(function () { afterBack(fn); }, 0); }
 
   /* ---------- contador de itens na aba Pedido (lê a barra "Ver pedido" do site) ---------- */
   function badge() {
@@ -323,19 +406,28 @@
      Instalação
      ==================================================================== */
   var deferred = null, SNOOZE = 'eca-inst', DAY = 864e5;
-  var canOffer = function () { return !isStandalone(); };
+  /* só se oferece o que dá para instalar: a prévia em arquivo único não tem manifest */
+  var canOffer = function () { return !isStandalone() && !FFDESK && !!$('link[rel="manifest"]'); };
   function fillInstall() {
     var b = $('#inB'); if (!b) return;
-    var kind = INAPP ? 'inapp' : IOS ? 'ios' : ANDROID ? 'and' : 'desk';
+    var kind = INAPP ? 'inapp' : IOS ? 'ios' : ANDROID ? 'and' : MACSAFARI ? 'mac' : 'desk';
     if (kind === 'inapp') { b.innerHTML = '<p class="note">' + rich('inapp') + '</p>'; return; }
-    var n = kind === 'desk' ? 2 : 3, h = '<p>' + tx(kind + 'Intro') + '</p><ol class="ins">';
+    var n = kind === 'desk' || kind === 'mac' ? 2 : 3, h = '<p>' + tx(kind + 'Intro') + '</p><ol class="ins">';
     for (var i = 1; i <= n; i++) h += '<li><span>' + rich(kind + i) + '</span></li>';
     b.innerHTML = h + '</ol>';
   }
   function install() {
     if (deferred) {
       var p = deferred; deferred = null;
-      try { p.prompt(); if (p.userChoice) p.userChoice.then(function (r) { if (r && r.outcome === 'dismissed') snooze(14); }, function () { }); } catch (e) { openInstall(); }
+      try {
+        var r = p.prompt();
+        if (r && r.catch) r.catch(function () { openInstall(); });
+        bar(false);                                             /* a pergunta do navegador já está na tela */
+        if (p.userChoice) p.userChoice.then(function (c) {
+          if (c && c.outcome === 'dismissed') snooze(14);
+          else { var card = $('#instc'); if (card) card.hidden = true; }   /* aceitou: o aparelho está instalando */
+        }, function () { });
+      } catch (e) { openInstall(); }
       return;
     }
     openInstall();
@@ -370,16 +462,56 @@
   function busy() { return !!topDialog(); }
   function refreshIfStale() { if (fresh && !busy()) { fresh = false; location.reload(); } }
   if (swUrl && !NATIVE && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-    var hadCtl = !!navigator.serviceWorker.controller;
+    var hadCtl = !!navigator.serviceWorker.controller, touched = false;
+    /* a pessoa já mexeu na tela desde que o app apareceu? (aí não se recarrega na frente dela) */
+    ['pointerdown', 'touchstart', 'keydown', 'wheel'].forEach(function (t) {
+      W.addEventListener(t, function () { touched = true; }, { capture: true, passive: true });
+    });
+    /* pergunta à versão nova qual página ela guarda: se é a que já está na tela, não há o que recarregar */
+    var samePage = function (done) {
+      var c = navigator.serviceWorker.controller, timer = 0, over = false;
+      var end = function (same) { if (over) return; over = true; clearTimeout(timer); navigator.serviceWorker.removeEventListener('message', on); done(same); };
+      var on = function (e) { if (e.data && e.data.version) end(!!e.data.page && e.data.page === H.dataset.page); };
+      if (!c) { done(false); return; }
+      navigator.serviceWorker.addEventListener('message', on);
+      timer = setTimeout(function () { end(false); }, 1500);
+      try { c.postMessage('version'); } catch (e) { end(false); }
+    };
     navigator.serviceWorker.addEventListener('controllerchange', function () {
       if (!hadCtl) { hadCtl = true; return; }           /* primeira instalação: nada a atualizar */
-      fresh = true; if (D.hidden) refreshIfStale();
+      samePage(function (same) {
+        if (same) return;
+        /* versão nova no aparelho: recarrega já se ninguém está olhando ou se a pessoa ainda não mexeu em nada
+           (voltou ao app e o cardápio mudou); senão, na próxima vez que o app voltar para a frente */
+        fresh = true; if (D.hidden || !touched) refreshIfStale();
+      });
     });
+    /* versão nova baixada e esperando: pede para ela entrar com a página já carregada (nunca no meio de um
+       carregamento). Se a troca não acontecer na hora (o navegador estava ocupado), pede de novo */
+    var asks = 0, askT = 0;
+    var enter = function (r) {
+      clearTimeout(askT);
+      askT = setTimeout(function () {
+        var w = r.waiting;
+        if (!w || !navigator.serviceWorker.controller) return;
+        if (D.readyState !== 'complete') { enter(r); return; }
+        try { w.postMessage('skip'); } catch (e) { return; }
+        if (++asks < 8) enter(r);
+      }, asks ? 2500 : 700);
+    };
+    var watch = function (r, w) {
+      if (w) w.addEventListener('statechange', function () { if (w.state === 'installed') { asks = 0; enter(r); } });
+    };
     var reg = function () {
       navigator.serviceWorker.register(swUrl, { updateViaCache: 'none' }).then(function (r) {
+        watch(r, r.installing);
+        r.addEventListener('updatefound', function () { watch(r, r.installing); });
+        if (r.waiting) enter(r);
         D.addEventListener('visibilitychange', function () {
           if (D.hidden) { hiddenAt = Date.now(); return; }
-          if (Date.now() - hiddenAt > 10 * 60 * 1000) { try { r.update(); } catch (e) { /* sem rede */ } }
+          touched = false;
+          if (r.waiting) { asks = 0; enter(r); }
+          if (Date.now() - hiddenAt > 10 * 60 * 1000) { try { r.update().catch(function () { /* sem rede */ }); } catch (e) { /* sem rede */ } }
           refreshIfStale();
         });
       }).catch(function () { /* sem service worker o app segue pela rede */ });
@@ -401,13 +533,38 @@
     texts();
 
     /* abre na aba pedida pelo endereço (#cardapio, #visite, #pedido) ou guardada no histórico */
-    var s = st(), id = decodeURIComponent((location.hash || '').slice(1)), first = (s && s.tab) || tabOfId(id) || 'home';
-    if (!s || s.dlg) hReplace({ tab: first, d: 0, base: first });
+    var s = st(), id = '';
+    try { id = decodeURIComponent((location.hash || '').slice(1)); } catch (e) { /* endereço com % solto */ }
+    var first = (s && s.tab) || tabOfId(id) || 'home', isNew = !s;
+    if (!s) hReplace({ tab: first, d: 0, base: first });
+    else if (s.dlg) hBack((s.step || 0) + 1);                  /* recarregou com uma folha aberta: as entradas dela saem do histórico */
     H.dataset.tab = first; tab = first; paintTabs();
-    if (phone()) { W.dispatchEvent(new Event('resize')); if (first !== 'home' && !s) jump(0); }
-    if (id === 'pedido') { var o = $('.tab[data-tab="order"]'); if (o) setTimeout(function () { o.click(); }, 0); }
+    ownScroll();
+    if (phone()) {
+      W.dispatchEvent(new Event('resize'));
+      if (isNew) { if (first !== 'home') jump(0); }
+      else {
+        /* página recarregada: volta para onde a pessoa estava */
+        var sv = null; try { sv = JSON.parse(sessionStorage.getItem(POS) || 'null'); } catch (e) { /* sem acesso */ }
+        if (sv && sv.pos) TABS.forEach(function (t) { if (typeof sv.pos[t] === 'number') pos[t] = sv.pos[t]; });
+        if (sv && sv.tab === first && pos[first] > 0) {
+          var moved = false, back = function () { if (!moved) { jump(pos[first]); W.dispatchEvent(new Event('scroll')); } };
+          ['pointerdown', 'touchstart', 'keydown', 'wheel'].forEach(function (t) { W.addEventListener(t, function () { moved = true; }, { capture: true, passive: true, once: true }); });
+          back(); if (D.readyState !== 'complete') W.addEventListener('load', back);
+        }
+      }
+      /* o #atalho do endereço (#cardapio, #pedido…) vale uma vez e sai: se ficasse, o navegador rolaria de novo até
+         ele por conta própria e o #pedido reabriria a cada recarga */
+      if (location.hash) {
+        try { history.replaceState(history.state, '', location.pathname + location.search); } catch (e) { /* sem acesso */ }
+        var hel = id && D.getElementById(id), top0 = id === 'topo' || id === 'cardapio' || id === 'como';
+        if (isNew && hel && !top0 && tabOfId(id)) { var rv = function () { reveal(hel, false); }; if (D.readyState === 'complete') rv(); else W.addEventListener('load', rv); }
+      }
+    }
+    if (id === 'pedido' && isNew) { var o = $('.tab[data-tab="order"]'); if (o) setTimeout(function () { o.click(); }, 0); }
+    try { new MutationObserver(orderSync).observe($('#oSteps'), { childList: true }); } catch (e) { /* sem observador */ }
     syncTheme();
-    try { phoneMq.addEventListener('change', function () { W.dispatchEvent(new Event('resize')); syncTheme(); }); } catch (e) { /* navegador antigo */ }
+    try { phoneMq.addEventListener('change', function () { ownScroll(); W.dispatchEvent(new Event('resize')); syncTheme(); }); } catch (e) { /* navegador antigo */ }
     if (SB) {
       /* no início a cor muda com a rolagem do palco: os ícones da barra de status acompanham */
       try { new MutationObserver(bars).observe(siteTheme, { attributes: true, attributeFilter: ['content'] }); } catch (e) { /* sem observador */ }

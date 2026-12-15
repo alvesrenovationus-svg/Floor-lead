@@ -20,7 +20,7 @@ const ONLY = (process.env.ONLY || '').split(',').filter(Boolean);
 
 let pass = 0; const fails = [];
 function check(name, ok, detail) {
-  if (ok) { pass++; return true; }
+  if (ok) { pass++; if (process.env.VERBOSE) console.log('  ✓ ' + name); return true; }
   fails.push(name + (detail !== undefined ? '  →  ' + (typeof detail === 'string' ? detail : JSON.stringify(detail)) : ''));
   console.log('  ✗ ' + name + (detail !== undefined ? '  →  ' + (typeof detail === 'string' ? detail : JSON.stringify(detail)) : ''));
   return false;
@@ -59,6 +59,7 @@ async function open(o) {
   if (o.storage) await ctx.addInitScript(s => { try { for (const k in s) localStorage.setItem(k, s[k]); } catch (e) { } }, o.storage);
   /* nada sai para a internet: só o próprio app (localhost) e arquivos locais */
   await ctx.route(u => !/^(http:\/\/localhost|http:\/\/127\.0\.0\.1|file:|data:|blob:|about:)/.test(u.toString()), r => r.abort());
+  if (o.block) await ctx.route(u => o.block.test(u.toString()), r => r.abort());
   const page = await ctx.newPage();
   const errs = [];
   page.on('console', m => { if (m.type() === 'error' && !/GPU stall|Failed to load resource: net::ERR_FAILED/.test(m.text())) errs.push(m.text()); });
@@ -107,6 +108,39 @@ async function buildOrder(page, o) {
 }
 const waText = href => decodeURIComponent((href.split('?text=')[1] || ''));
 
+/* "publica" uma versão nova na pasta: troca um texto da página (ex.: um preço), a marca da página e a versão */
+function publish(dir, from, to, tag) {
+  tag = tag || 'b';
+  const idx = path.join(dir, 'index.html'), swf = path.join(dir, 'sw.js');
+  let h = fs.readFileSync(idx, 'utf8'); const w = fs.readFileSync(swf, 'utf8');
+  const id = / data-page="([^"]+)"/.exec(h)[1];
+  if (from) { if (!h.includes(from)) throw new Error('publish: não achei ' + from); h = h.replace(from, to); }
+  fs.writeFileSync(idx, h.replace(` data-page="${id}"`, ` data-page="${id}${tag}"`));
+  fs.writeFileSync(swf, w.replace(/const VERSION = '([^']+)'/, `const VERSION = '$1-${tag}'`).replace(/const PAGE = '([^']+)'/, `const PAGE = '$1${tag}'`));
+}
+const appReady = page => page.waitForFunction(() => window.__eca && document.documentElement.classList.contains('ec-on'), null, { timeout: 20000 });
+const swUpdate = page => page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); try { await r.update(); } catch (e) { return String(e); } return 'ok'; });
+/* estado do service worker visto pela página (i = instalando, w = esperando, a = ativo), sem acordar o service worker */
+const swState = page => page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); return r ? (r.installing ? 'i' : '') + (r.waiting ? 'w' : '') + (r.active ? 'a' : '') : ''; });
+const swVersion = page => page.evaluate(() => new Promise(res => { const c = navigator.serviceWorker.controller; if (!c) return res(''); navigator.serviceWorker.addEventListener('message', e => res(e.data && e.data.version || ''), { once: true }); c.postMessage('version'); setTimeout(() => res(''), 1500); }));
+/* espera a versão nova assumir o controle (quem pede a troca é a própria página, sozinha) */
+async function settled(page, re, ms) {
+  const t = Date.now();
+  while (Date.now() - t < (ms || 30000)) {
+    try { if ((await swState(page)) === 'a' && re.test(await swVersion(page))) return true; } catch (e) { /* a página está recarregando */ }
+    await sleep(250);
+  }
+  return false;
+}
+/* o app vai para o fundo e volta (ex.: a pessoa abriu o WhatsApp e voltou); "min" = minutos que ficou fora */
+const awayAndBack = (page, min) => page.evaluate(m => {
+  const real = Date.now;
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => !!window.__hid });
+  window.__hid = true; Date.now = () => real() - m * 60000; document.dispatchEvent(new Event('visibilitychange'));
+  Date.now = real; window.__hid = false; document.dispatchEvent(new Event('visibilitychange'));
+}, min || 0);
+const priceOf = (page, id) => page.evaluate(i => { const e = document.querySelector(`#cats [data-row="${i}"] .pr`); return e ? e.textContent : ''; }, id);
+
 /* ==================================================================== */
 const groups = [];
 const group = (name, fn) => groups.push({ name, fn });
@@ -151,6 +185,7 @@ group('arquivos do app', async () => {
   /* manifest */
   const man = JSON.parse(fs.readFileSync(path.join(WWW, 'manifest.webmanifest'), 'utf8'));
   check('manifest: nome, início, escopo e modo de tela', man.name === 'Empório Café' && man.short_name && man.start_url === './' && man.scope === './' && man.display === 'standalone');
+  check('manifest: sem "id" (vale a pasta do app; um id relativo valeria para o domínio inteiro)', !('id' in man));
   check('manifest: cores', /^#[0-9a-f]{6}$/i.test(man.theme_color) && /^#[0-9a-f]{6}$/i.test(man.background_color));
   const png = f => { const b = fs.readFileSync(path.join(WWW, f)); return b.slice(1, 4).toString() === 'PNG' ? [b.readUInt32BE(16), b.readUInt32BE(20)] : [0, 0]; };
   for (const ic of man.icons) { const [w, h] = png(ic.src); check('ícone ' + ic.src + ' tem ' + ic.sizes, ic.sizes === w + 'x' + h && ic.type === 'image/png'); }
@@ -161,6 +196,9 @@ group('arquivos do app', async () => {
   const sw = fs.readFileSync(path.join(WWW, 'sw.js'), 'utf8');
   const list = JSON.parse(/const PRECACHE = (\[[^\]]*\]);/.exec(sw)[1]);
   check('service worker: versão preenchida', /const VERSION = '1\.0\.0-[0-9a-f]{12}'/.test(sw));
+  const pid = (/<html[^>]* data-page="([0-9a-f]{12})"/.exec(html) || [])[1];
+  check('página e service worker levam a mesma marca de versão da página', !!pid && sw.includes(`const PAGE = '${pid}'`), pid);
+  check('página tem a proteção para quando o script do app não carrega', /<script data-eca="guard">/.test(html) && html.indexOf('data-eca="guard"') > html.indexOf('<script src="app.'));
   check('service worker: lista com a página, o estilo, o script, as fotos, as fontes e o 3D', list.includes('index.html') && list.some(f => /^app\..*\.css$/.test(f)) && list.some(f => /^app\..*\.js$/.test(f)) && list.filter(f => /^assets\/img\//.test(f)).length === 58 && list.filter(f => /^assets\/fonts\//.test(f)).length === 4 && list.filter(f => /^assets\/m3d\//.test(f)).length === 8);
   check('service worker: todo arquivo da lista existe', list.every(f => fs.existsSync(path.join(WWW, f))));
   check('prévia em arquivo único existe', fs.existsSync(ONE) && fs.statSync(ONE).size > 3e6);
@@ -408,12 +446,153 @@ group('botão Voltar do aparelho', async () => {
   await ctx.close();
 });
 
+group('botão Voltar, atalhos e rolagem: casos especiais', async () => {
+  /* conta as entradas criadas no histórico na hora do Voltar: o Chrome trata isso como armadilha e, no Voltar
+     seguinte, pula o app inteiro (o cliente seria jogado para fora no meio do pedido) */
+  const SPY = () => {
+    const p = history.pushState, g = history.go, bk = history.back; let inPop = false, own = 0; window.__pushInPop = 0;
+    history.go = function (n) { if (n < 0) own++; return g.apply(this, arguments); };
+    history.back = function () { own++; return bk.apply(this, arguments); };
+    /* só conta depois de um Voltar do aparelho; as voltas pedidas pelo próprio app (após um toque) não entram */
+    addEventListener('popstate', () => { if (own > 0) { own--; return; } inPop = true; setTimeout(() => { inPop = false; }, 0); }, true);
+    history.pushState = function () { if (inPop) window.__pushInPop++; return p.apply(this, arguments); };
+  };
+  const isOpen = (page, id) => page.evaluate(i => document.getElementById(i).open, id);
+  const y = page => page.evaluate(() => Math.round(scrollY));
+  const scrollTo = (page, top) => page.evaluate(t => { window.scrollTo({ top: t, behavior: 'instant' }); }, top);
+  const toReview = async page => {
+    await page.click('#oFoot [data-act="toCk"]'); await page.waitForTimeout(200);
+    await page.fill('#ckName', 'Maria Teste'); await page.fill('#ckPhone', '2675550100'); await page.fill('#ckAddr', '123 Test St');
+    await page.click('#oFoot [data-act="toRev"]'); await page.waitForSelector('#waSend');
+  };
+
+  let o = await open({ init: SPY }); let page = o.page;
+  await tapTab(page, 'menu');
+  await page.click('#cats [data-add="xt"]');
+  await scrollTo(page, 2400); await page.waitForTimeout(200);
+  await tapTab(page, 'order'); await page.waitForSelector('#dOrder[open]');
+  await toReview(page);
+  let st = (await S(page)).state;
+  check('cada etapa do pedido tem a sua entrada no histórico', st.dlg === 'dOrder' && st.step === 2 && st.d === 4, st);
+  await page.goBack(); await page.waitForTimeout(300);
+  await page.goBack(); await page.waitForTimeout(300);
+  check('Voltar duas vezes na conferência chega ao pedido sem criar entradas novas', (await isOpen(page, 'dOrder')) && !(await vis(page, '#ckForm')) && (await page.evaluate(() => window.__pushInPop)) === 0 && (await S(page)).state.step === undefined, await S(page));
+  await page.goBack(); await page.waitForTimeout(300);
+  check('…e o terceiro fecha a folha, com o cardápio no mesmo lugar', !(await isOpen(page, 'dOrder')) && (await tabOf(page)) === 'menu' && near(await y(page), 2400, 3) && (await S(page)).depth === 1, [await y(page), await S(page)]);
+  /* o Voltar da própria folha (botão na tela) também tira a entrada da etapa */
+  await tapTab(page, 'order'); await page.waitForSelector('#dOrder[open]');
+  await toReview(page);
+  await page.click('#oFoot .bk[data-act="toCk"]'); await page.waitForTimeout(300);
+  check('"Voltar" da folha tira a etapa do histórico', (await S(page)).state.step === 1 && (await S(page)).pendingBack === 0, await S(page));
+  await page.click('#dOrder .x[data-act="close"]'); await page.waitForTimeout(400);
+  check('fechar pelo × no meio do pedido tira todas as etapas de uma vez', !(await isOpen(page, 'dOrder')) && (await S(page)).depth === 1 && !(await S(page)).state.dlg, await S(page));
+  /* "Adicionar mais itens" com o cardápio já aberto: a tela não pula para o topo */
+  await tapTab(page, 'order'); await page.waitForSelector('#dOrder[open]');
+  await page.click('#oBody [data-act="close"], #oFoot [data-act="close"]'); 
+  await page.waitForTimeout(120); const y1 = await y(page);
+  await page.waitForTimeout(700); const y2 = await y(page);
+  check('"Adicionar mais itens" no cardápio: a tela fica onde estava', !(await isOpen(page, 'dOrder')) && near(y1, 2400, 3) && near(y2, 2400, 3), [y1, y2]);
+  /* o mesmo botão acionado por leitor de tela (clique sem toque), a partir da aba Loja */
+  await tapTab(page, 'store'); await tapTab(page, 'order'); await page.waitForSelector('#dOrder[open]');
+  await page.evaluate(() => document.querySelector('#oBody [data-act="close"], #oFoot [data-act="close"]').click()); await page.waitForTimeout(700);
+  st = await S(page);
+  check('"Adicionar mais itens" por leitor de tela: vai ao cardápio com o histórico certo', st.tab === 'menu' && st.state.tab === 'menu' && st.depth === 1 && st.pendingBack === 0, st);
+  await tapTab(page, 'home');
+  check('…e a aba Início continua batendo com o histórico', (await S(page)).state.tab === 'home' && (await S(page)).depth === 0);
+  /* depois de enviar, o Voltar só fecha a folha */
+  await tapTab(page, 'order'); await page.waitForSelector('#dOrder[open]');
+  await toReview(page); await page.click('#paid');
+  const [pop] = await Promise.all([o.ctx.waitForEvent('page'), page.click('#waSend')]);
+  await pop.close(); await page.waitForTimeout(800);
+  st = await S(page);
+  check('pedido enviado: as etapas saem do histórico', st.state.dlg === 'dOrder' && !st.state.step && st.pendingBack === 0, st);
+  await page.goBack(); await page.waitForTimeout(300);
+  check('…e o Voltar fecha a tela final', !(await isOpen(page, 'dOrder')) && (await tabOf(page)) === 'home');
+  /* dois toques no mesmo instante */
+  await tapTab(page, 'store');
+  await page.evaluate(() => { const b = document.querySelector('.tab[data-tab="home"]'); b.click(); b.click(); }); await page.waitForTimeout(400);
+  st = await S(page);
+  check('dois toques seguidos em Início: uma volta só', st.tab === 'home' && st.depth === 0 && st.state.tab === 'home' && st.pendingBack === 0, st);
+  await tapTab(page, 'menu');
+  await page.evaluate(() => { for (const t of ['home', 'store', 'home', 'home']) document.querySelector(`.tab[data-tab="${t}"]`).click(); }); await page.waitForTimeout(500);
+  st = await S(page).catch(() => null);
+  check('toques empilhados entre abas: o app não sai de si mesmo', !!st && st.tab === 'home' && st.pendingBack === 0 && /^http:\/\/localhost/.test(page.url()), st);
+  check('nenhuma entrada criada na hora do Voltar', (await page.evaluate(() => window.__pushInPop)) === 0);
+  check('sem erros no console (voltar, casos especiais)', o.errs.length === 0, o.errs.slice(0, 3));
+  await o.ctx.close();
+
+  /* recarregar com uma folha aberta (o Android pode descartar a página enquanto o cliente paga no banco) */
+  o = await open(); page = o.page;
+  await tapTab(page, 'menu'); await page.click('#cats [data-add="xt"]');
+  await tapTab(page, 'order'); await page.waitForSelector('#dOrder[open]');
+  await page.click('#oFoot [data-act="toCk"]'); await page.waitForTimeout(200);
+  await page.reload(); await appReady(page); await page.waitForTimeout(500);
+  st = await S(page);
+  check('recarregar com o pedido aberto: as entradas da folha saem do histórico', st.tab === 'menu' && !st.dialog && !st.state.dlg && st.depth === 1 && st.pendingBack === 0, st);
+  await page.goBack(); await page.waitForTimeout(300);
+  check('…e o primeiro Voltar já retorna ao início', (await tabOf(page)) === 'home' && (await S(page)).depth === 0);
+  /* recarregar no meio do cardápio: a posição volta (e fica certa para a troca de abas) */
+  await tapTab(page, 'menu'); await scrollTo(page, 2400); await page.waitForTimeout(200);
+  await page.reload(); await appReady(page); await page.waitForTimeout(600);
+  check('recarregar no meio do cardápio volta para o mesmo lugar', (await tabOf(page)) === 'menu' && near(await y(page), 2400, 3), await y(page));
+  await tapTab(page, 'home'); await tapTab(page, 'menu');
+  check('…e a posição guardada continua certa ao trocar de aba', near(await y(page), 2400, 3), await y(page));
+  check('sem erros no console (recarregar)', o.errs.length === 0, o.errs.slice(0, 3));
+  await o.ctx.close();
+
+  /* aberto pelo atalho "Cardápio" (./#cardapio) */
+  o = await open({ hash: '#cardapio', wait: 900 }); page = o.page;
+  const top = await page.evaluate(() => ({ hash: location.hash, y: Math.round(scrollY), tab: window.__eca().tab, title: Math.round(document.querySelector('#cats h2').getBoundingClientRect().top), stick: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--stick')) }));
+  check('atalho #cardapio: abre o cardápio no topo, com o primeiro título inteiro à vista', top.tab === 'menu' && top.y === 0 && top.title >= top.stick - 1, top);
+  check('o #atalho sai do endereço depois de usado', top.hash === '', top.hash);
+  await scrollTo(page, 3000); await page.waitForTimeout(200);
+  await page.evaluate(() => { const r = [...document.querySelectorAll('#cats .rm[data-open]')].find(e => { const b = e.getBoundingClientRect(); return b.top > 200 && b.bottom < 700; }); r.click(); });
+  await page.waitForSelector('#dItem[open]'); await page.waitForTimeout(300);
+  await page.click('#dItem [data-act="iClose"]'); await page.waitForTimeout(700);
+  check('atalho #cardapio: fechar a primeira folha não joga o cardápio para o topo', near(await y(page), 3000, 3), await y(page));
+  /* "Ver os cafés" quando o app abriu direto no cardápio */
+  await tapTab(page, 'home');
+  await page.evaluate(() => document.querySelector('#moCafes').click()); await page.waitForTimeout(1500);
+  const cafe = await page.evaluate(() => { const b = document.querySelector('#moCafes'), c = document.getElementById(b.dataset.go); return { tab: window.__eca().tab, top: Math.round(c.getBoundingClientRect().top), stick: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--stick')) }; });
+  check('"Ver os cafés" também acerta a categoria quando o app abriu pelo atalho', cafe.tab === 'menu' && near(cafe.top, cafe.stick, 6), cafe);
+  check('sem erros no console (atalho do cardápio)', o.errs.length === 0, o.errs.slice(0, 3));
+  await o.ctx.close();
+
+  /* um #atalho que chega com o app já aberto (atalho do ícone, link do WhatsApp) */
+  o = await open(); page = o.page;
+  await tapTab(page, 'store');
+  await page.evaluate(() => { location.hash = '#cardapio'; }); await page.waitForTimeout(500);
+  st = await S(page);
+  check('atalho com o app já aberto: troca de aba e não deixa entrada morta', st.tab === 'menu' && st.state && st.state.tab === 'menu' && st.depth === 1 && st.pendingBack === 0 && (await page.evaluate(() => location.hash)) === '', st);
+  await page.goBack(); await page.waitForTimeout(300);
+  check('…e o Voltar seguinte retorna ao início', (await tabOf(page)) === 'home' && (await S(page)).depth === 0, await S(page));
+  await page.evaluate(() => { location.hash = '#pedido'; }); await page.waitForTimeout(600);
+  check('atalho "Meu pedido" com o app já aberto abre o pedido', (await isOpen(page, 'dOrder')) && (await page.evaluate(() => location.hash)) === '');
+  await page.goBack(); await page.waitForTimeout(300);
+  check('…e o Voltar fecha a folha', !(await isOpen(page, 'dOrder')) && (await tabOf(page)) === 'home' && (await S(page)).depth === 0, await S(page));
+  check('sem erros no console (atalhos)', o.errs.length === 0, o.errs.slice(0, 3));
+  await o.ctx.close();
+
+  /* aberto pelo atalho "Meu pedido" (./#pedido): recarregar não reabre a folha */
+  o = await open({ hash: '#pedido', wait: 700 }); page = o.page;
+  check('atalho #pedido abre o pedido', await isOpen(page, 'dOrder'));
+  await page.evaluate(() => document.querySelector('#dOrder').close()); await page.waitForTimeout(300);
+  await page.reload(); await appReady(page); await page.waitForTimeout(600);
+  check('…e recarregar depois não reabre a folha sozinha', !(await isOpen(page, 'dOrder')) && (await page.evaluate(() => location.hash)) === '');
+  await o.ctx.close();
+
+  /* endereço com % solto (link de campanha cortado) */
+  o = await open({ hash: '#50%off' }); page = o.page;
+  check('endereço com % solto: o app abre normalmente', (await page.evaluate(() => document.documentElement.classList.contains('eca-on') && document.documentElement.classList.contains('app'))) && (await tabOf(page)) === 'home' && o.errs.length === 0, o.errs.slice(0, 2));
+  await o.ctx.close();
+});
+
 group('instalação', async () => {
   /* Android/Chrome: o navegador avisa que dá para instalar */
   let o = await open({ ua: UA_AND });
   check('sem aviso do navegador, a faixa de instalar não aparece', !(await vis(o.page, '#ibar')));
   await o.page.evaluate(() => { const e = new Event('beforeinstallprompt'); e.prompt = () => { window.__prompted = (window.__prompted || 0) + 1; }; e.userChoice = Promise.resolve({ outcome: 'accepted' }); window.dispatchEvent(e); });
-  await o.page.waitForTimeout(150);
+  await o.page.waitForTimeout(500);   /* o botão do palco sobe com uma animação de 0,25 s */
   check('com o aviso do navegador, a faixa aparece no início', (await vis(o.page, '#ibar')) && (await S(o.page)).canInstall);
   const tb = await rect(o.page, '#tabs'), ib = await rect(o.page, '#ibar'), ft = await rect(o.page, '.mo-foot');
   check('faixa de instalar fica entre o botão do palco e as abas', ib.bottom <= tb.top - 4 && ft.bottom <= ib.top, [ft.bottom, ib.top, ib.bottom, tb.top]);
@@ -427,6 +606,7 @@ group('instalação', async () => {
   check('aba Loja tem o cartão "Instale o aplicativo"', (await vis(o.page, '#instc')) && /Vers[aã]o 1\.0\.0/.test(await o.page.textContent('.appv')));
   await o.page.click('#instalar [data-app="install"]'); await o.page.waitForTimeout(150);
   check('"Instalar" chama a janela de instalação do navegador', (await o.page.evaluate(() => window.__prompted)) === 1);
+  check('aceitou instalar: o cartão e a faixa somem na hora (o aparelho ainda está instalando)', !(await vis(o.page, '#instc')) && !(await o.page.evaluate(() => document.documentElement.classList.contains('has-ibar'))));
   await o.page.evaluate(() => window.dispatchEvent(new Event('appinstalled'))); await o.page.waitForTimeout(150);
   check('depois de instalado, o cartão e a faixa somem', !(await vis(o.page, '#instc')) && !(await vis(o.page, '#ibar')));
   await o.ctx.close();
@@ -439,11 +619,40 @@ group('instalação', async () => {
   await o.page.evaluate(() => { const e = new Event('beforeinstallprompt'); e.prompt = () => { }; window.dispatchEvent(e); }); await o.page.waitForTimeout(100);
   check('e ela não volta no mesmo período', !(await vis(o.page, '#ibar')));
   await o.ctx.close();
+  /* a janela do navegador falha depois do toque: o passo a passo manual abre no lugar, sem erro */
+  o = await open({ ua: UA_AND });
+  await o.page.evaluate(() => { const e = new Event('beforeinstallprompt'); e.prompt = () => Promise.reject(new Error('The prompt() method must be called with a user gesture')); e.userChoice = new Promise(() => { }); window.dispatchEvent(e); });
+  await o.page.waitForTimeout(300);
+  await o.page.click('#ibar [data-app="install"]'); await o.page.waitForTimeout(400);
+  check('se a janela do navegador falhar, abre o passo a passo (sem erro)', (await o.page.evaluate(() => document.querySelector('#dInst').open)) && /menu/.test(await o.page.textContent('#inB')) && o.errs.length === 0, o.errs.slice(0, 2));
+  check('cor da barra de status com o passo a passo aberto: escura, como a página por trás', (await theme(o.page)) === '#16100b', await theme(o.page));
+  await o.ctx.close();
+  /* tela estreita (320px): a faixa fica em uma linha e não cobre o botão do início */
+  o = await open({ ua: UA_AND, w: 320, h: 568 });
+  await o.page.evaluate(() => { const e = new Event('beforeinstallprompt'); e.prompt = () => { }; window.dispatchEvent(e); });
+  await o.page.waitForTimeout(500);
+  const nar = await o.page.evaluate(() => { const b = document.querySelector('#ibar').getBoundingClientRect(), c = document.querySelector('.mo-foot .btn, .mo-foot a, .mo-foot button'), r = c.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { bar: Math.round(b.height), cta: [Math.round(r.top), Math.round(r.bottom)], barTop: Math.round(b.top), hit: !!hit && (hit === c || c.contains(hit)) }; });
+  check('tela estreita: faixa de instalar em uma linha, sem cobrir "Ver cardápio"', nar.bar <= 64 && nar.hit && nar.cta[1] <= nar.barTop, nar);
+  check('tela estreita: sem rolagem lateral com a faixa', (await overflow(o.page)) === 0);
+  await o.ctx.close();
+  /* celular deitado, cliente que já pediu: a faixa não aparece e "Pedir de novo" continua tocável */
+  o = await open({ ua: UA_AND });
+  await buildOrder(o.page, { goMenu: true });
+  { const [pop] = await Promise.all([o.ctx.waitForEvent('page'), o.page.click('#waSend')]); await pop.close(); }
+  await o.page.waitForTimeout(600); await o.page.click('#oFoot [data-act="close"]'); await o.page.waitForTimeout(400);
+  await tapTab(o.page, 'home');
+  await o.page.setViewportSize({ width: 844, height: 390 }); await o.page.waitForTimeout(400);
+  await o.page.evaluate(() => { const e = new Event('beforeinstallprompt'); e.prompt = () => { }; window.dispatchEvent(e); });
+  await o.page.waitForTimeout(500);
+  const land = await o.page.evaluate(() => { const c = document.querySelector('#again [data-act="reorder"]'), r = c.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), b = document.querySelector('#ibar'); return { vis: r.width > 0, hit: !!hit && (hit === c || c.contains(hit)), bar: getComputedStyle(b).display }; });
+  check('celular deitado: sem faixa de instalar e "Pedir de novo" tocável', land.vis && land.hit && land.bar === 'none', land);
+  await o.ctx.close();
   /* iPhone: passo a passo */
   o = await open({ ua: UA_IOS });
   check('iPhone: a faixa aparece mesmo sem aviso do navegador', await vis(o.page, '#ibar'));
   await o.page.click('#ibar [data-app="install"]'); await o.page.waitForSelector('#dInst[open]');
   check('iPhone: abre o passo a passo de 3 passos', (await o.page.locator('#inB .ins li').count()) === 3 && /Compartilhar/.test(await o.page.textContent('#inB')) && /Adicionar à Tela de Início/.test(await o.page.textContent('#inB')));
+  check('iPhone: o passo a passo avisa onde achar o Compartilhar quando ele não está à vista', /•••/.test(await o.page.textContent('#inB')) && /iPhone ou iPad/.test(await o.page.textContent('#inB')));
   await shot(o.page, '09-instalar-iphone');
   check('iPhone: o passo a passo entra no histórico', (await S(o.page)).dialog === 'dInst');
   await o.page.goBack(); await o.page.waitForTimeout(250);
@@ -458,6 +667,27 @@ group('instalação', async () => {
   await tapTab(o.page, 'store');
   await o.page.click('#instalar [data-app="install"]'); await o.page.waitForSelector('#dInst[open]');
   check('dentro do Instagram: explica como abrir no navegador', /Abrir no navegador/.test(await o.page.textContent('#inB')));
+  await o.ctx.close();
+  /* dentro de outros aplicativos no iPhone (Threads, LinkedIn, X): eles não se identificam como Safari */
+  for (const [nome, ua] of [['Threads', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/21F90 Barcelona 339.0.2.14.78'], ['LinkedIn', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [LinkedInApp]/9.29.8291'], ['X', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Twitter for iPhone/10.47']]) {
+    o = await open({ ua });
+    const semFaixa = !(await vis(o.page, '#ibar'));
+    await tapTab(o.page, 'store');
+    await o.page.click('#instalar [data-app="install"]'); await o.page.waitForSelector('#dInst[open]');
+    check(`dentro do ${nome} (iPhone): sem faixa e com a explicação de abrir no navegador`, semFaixa && /Abrir no navegador/.test(await o.page.textContent('#inB')));
+    await o.ctx.close();
+  }
+  /* navegadores de verdade no iPhone continuam com o passo a passo */
+  o = await open({ ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1' });
+  check('Chrome no iPhone: a faixa aparece (é um navegador de verdade)', await vis(o.page, '#ibar'));
+  await o.ctx.close();
+  /* computador: Safari do Mac tem o seu caminho; o Firefox não instala aplicativos */
+  o = await open({ w: 1280, h: 800, ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15' });
+  await o.page.click('#instalar [data-app="install"]'); await o.page.waitForSelector('#dInst[open]');
+  check('Safari do Mac: o passo a passo fala do menu Arquivo', /Arquivo/.test(await o.page.textContent('#inB')) && /Adicionar ao Dock/.test(await o.page.textContent('#inB')) && (await o.page.locator('#inB .ins li').count()) === 2);
+  await o.ctx.close();
+  o = await open({ w: 1280, h: 800, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0' });
+  check('Firefox no computador: sem cartão de instalar (ele não instala aplicativos)', !(await vis(o.page, '#instc')) && (await vis(o.page, '.appv')));
   await o.ctx.close();
   /* já instalado (aberto pelo ícone) */
   const asInstalled = () => { const mm = window.matchMedia.bind(window); window.matchMedia = q => /display-mode:\s*standalone/.test(q) ? { matches: true, media: q, addEventListener() { }, removeEventListener() { }, addListener() { }, removeListener() { } } : mm(q); };
@@ -482,7 +712,7 @@ group('sem internet (service worker)', async () => {
   const { page, ctx, errs } = await open({ sw: true, url: sv.url, wait: 300 });
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20000 });
-  const cached = await page.evaluate(async () => { const k = (await caches.keys()).filter(x => x.startsWith('eca-')); const c = await caches.open(k[0]); return { keys: k, n: (await c.keys()).length }; });
+  const cached = await page.evaluate(async () => { const k = (await caches.keys()).filter(x => x.startsWith('eca:')); const c = await caches.open(k[0]); return { keys: k, n: (await c.keys()).length }; });
   const list = JSON.parse(/const PRECACHE = (\[[^\]]*\]);/.exec(fs.readFileSync(path.join(WWW, 'sw.js'), 'utf8'))[1]);
   check('service worker instalado e no controle', cached.keys.length === 1);
   check('app inteiro guardado no aparelho (' + list.length + ' arquivos)', cached.n === list.length, cached);
@@ -504,25 +734,211 @@ group('sem internet (service worker)', async () => {
   const href = await buildOrder(page, { goMenu: true });
   check('sem internet: dá para montar o pedido até o link do WhatsApp', /^https:\/\/wa\.me\/12676160381\?text=/.test(href));
   await page.evaluate(() => document.querySelector('#dOrder').close());
-  /* atualização: a loja muda um preço e publica de novo */
+  /* voltar ao app sem internet depois de um bom tempo: a busca por versão nova falha em silêncio */
+  const before = errs.length;
+  await awayAndBack(page, 11); await page.waitForTimeout(700);
+  check('sem internet: voltar ao app depois de um tempo não gera erro', errs.length === before, errs.slice(before, before + 2));
+
+  /* ---- atualização 1: a loja muda um preço e publica; o app é recarregado bem no meio da instalação ---- */
   await ctx.setOffline(false);
-  const idx = path.join(tmp, 'index.html'), swf = path.join(tmp, 'sw.js');
-  fs.writeFileSync(idx, fs.readFileSync(idx, 'utf8').replace('"p":"0.75"', '"p":"0.80"'));
-  fs.writeFileSync(swf, fs.readFileSync(swf, 'utf8').replace(/const VERSION = '([^']+)'/, "const VERSION = '$1-b'"));
-  await page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); await r.update(); });
-  let after = [];
-  for (let i = 0; i < 40; i++) { after = await page.evaluate(async () => (await caches.keys()).filter(x => x.startsWith('eca-'))); if (after.length === 1 && /-b$/.test(after[0])) break; await sleep(250); }
-  check('atualização: versão nova guardada e a antiga apagada', after.length === 1 && /-b$/.test(after[0]), after);
-  check('atualização: a página aberta não recarrega sozinha no meio do uso', (await tabOf(page)) === 'menu' && (await page.textContent('#tabN')) === '4');
-  await page.reload(); await page.waitForFunction(() => window.__eca && document.documentElement.classList.contains('ec-on')); await page.waitForTimeout(300);
-  await tapTab(page, 'menu');
-  check('atualização: ao abrir de novo, o preço novo aparece', /\$0\.80/.test(await page.textContent('#cats [data-row="pq"] .pr')), await page.textContent('#cats [data-row="pq"] .pr'));
-  check('atualização: o pedido em andamento foi mantido', (await page.textContent('#tabN')) === '4');
+  let loads = 0; page.on('load', () => loads++);
+  const cachesNow = () => page.evaluate(async () => { const out = []; for (const k of (await caches.keys()).filter(x => x.startsWith('eca:'))) out.push([k, (await (await caches.open(k)).keys()).length]); return out; });
+  publish(tmp, '"p":"0.75"', '"p":"0.80"', 'b');
+  await swUpdate(page);
+  await page.waitForFunction(async () => (await caches.keys()).some(x => /-b$/.test(x)), null, { timeout: 20000, polling: 20 }).catch(() => { });
+  await page.reload(); await appReady(page);
+  const okB = await settled(page, /-b$/);
+  let after = await cachesNow();
+  check('recarregar no meio da atualização não estraga a versão nova', okB && after.length >= 1 && /-b$/.test(after[after.length - 1][0]) && after[after.length - 1][1] === list.length, [okB, after]);
+  after = after.map(x => x[0]);
+  check('atualização: versão nova guardada; a anterior fica enquanto a página antiga está aberta', after.length === 2 && /-b$/.test(after[1]) && !/-b$/.test(after[0]), after);
+  /* a página antiga ainda consegue um arquivo que só existe na versão anterior (ex.: foto trocada e apagada do servidor) */
+  const oldPhoto = fs.readdirSync(path.join(tmp, 'assets/img'))[0];
+  fs.renameSync(path.join(tmp, 'assets/img', oldPhoto), path.join(tmp, 'assets/img', oldPhoto + '.apagada'));
+  check('atualização: a página antiga ainda recebe as fotos da versão dela', await page.evaluate(async f => { const r = await fetch('assets/img/' + f); return r.ok && (await r.blob()).size > 500; }, oldPhoto));
+  fs.renameSync(path.join(tmp, 'assets/img', oldPhoto + '.apagada'), path.join(tmp, 'assets/img', oldPhoto));
+  await page.waitForTimeout(1200);
+  check('atualização: quem já abriu a página nova não é recarregado de novo', loads === 1 && /\$0\.80/.test(await priceOf(page, 'pq')) && (await tabOf(page)) === 'menu' && (await page.textContent('#tabN')) === '4', [loads, await priceOf(page, 'pq')]);
+  await awayAndBack(page, 1); await page.waitForTimeout(800);
+  check('…nem quando o app vai para o fundo e volta', loads === 1, loads);
+
+  /* ---- atualização 2: preço muda com o app aberto e em uso: nada recarrega na frente da pessoa ---- */
+  await tapTab(page, 'home'); await tapTab(page, 'menu');
+  publish(tmp, '"p":"0.80"', '"p":"0.85"', 'c');
+  await swUpdate(page);
+  const okC = await settled(page, /-c$/);
+  await page.waitForTimeout(1200);
+  check('atualização com o app em uso: a versão nova entra sem recarregar a tela', okC && loads === 1 && /\$0\.80/.test(await priceOf(page, 'pq')) && (await tabOf(page)) === 'menu', [okC, loads]);
+  /* com uma folha aberta, nem voltando do fundo */
+  await page.click('#cats .add[data-open="ps"]'); await page.waitForSelector('#dItem[open]');
+  await awayAndBack(page, 1); await page.waitForTimeout(800);
+  check('atualização: com uma folha aberta nada recarrega', loads === 1 && await page.evaluate(() => document.querySelector('#dItem').open));
+  await page.evaluate(() => document.querySelector('#dItem').close()); await page.waitForTimeout(300);
+  await awayAndBack(page, 1);
+  await page.waitForFunction(() => { const e = document.querySelector('#cats [data-row="pq"] .pr'); return window.__eca && e && /0\.85/.test(e.textContent); }, null, { timeout: 15000 }).catch(() => { });
+  await appReady(page); await page.waitForTimeout(300);
+  check('atualização: quando o app volta para a frente, o preço novo aparece', loads === 2 && /\$0\.85/.test(await priceOf(page, 'pq')), [loads, await priceOf(page, 'pq')]);
+  check('atualização: o pedido em andamento e a aba foram mantidos', (await page.textContent('#tabN')) === '4' && (await tabOf(page)) === 'menu');
+
+  /* ---- atualização 3: a pessoa voltou ao app e ainda não mexeu em nada: o cardápio novo entra sozinho ---- */
+  publish(tmp, '"p":"0.85"', '"p":"0.90"', 'd');
+  await swUpdate(page);
+  await page.waitForFunction(() => { const e = document.querySelector('#cats [data-row="pq"] .pr'); return window.__eca && e && /0\.90/.test(e.textContent); }, null, { timeout: 30000 }).catch(() => { });
+  await appReady(page); await page.waitForTimeout(300);
+  check('atualização: sem ninguém mexendo, o preço novo entra sozinho em segundos', loads === 3 && /\$0\.90/.test(await priceOf(page, 'pq')), [loads, await priceOf(page, 'pq')]);
+  check('…com o pedido e a aba mantidos', (await page.textContent('#tabN')) === '4' && (await tabOf(page)) === 'menu');
+  await page.waitForTimeout(1500);
+  check('…e sem recarregar em círculos', loads === 3, loads);
+  const kept = (await cachesNow()).map(x => x[0]);
+  check('atualização: versões antigas não se acumulam no aparelho', kept.length <= 2 && /-d$/.test(kept[kept.length - 1]) && (kept.length === 1 || /-c$/.test(kept[0])), kept);
+
   await ctx.setOffline(true);
-  await page.reload(); await page.waitForFunction(() => window.__eca && document.documentElement.classList.contains('ec-on')); await tapTab(page, 'menu');
-  check('atualização: sem internet abre já com o preço novo', /\$0\.80/.test(await page.textContent('#cats [data-row="pq"] .pr')));
+  await page.reload(); await appReady(page); await tapTab(page, 'menu');
+  check('atualização: sem internet abre já com o preço novo', /\$0\.90/.test(await priceOf(page, 'pq')));
+  /* fechar o app e abrir de novo: a versão anterior sai do aparelho */
+  await ctx.setOffline(false);
+  await page.close();
+  const again = await ctx.newPage(); await again.addInitScript(t => { window.__ecNow = t; }, OPEN);
+  await again.goto(sv.url); await appReady(again);
+  let fin = [];
+  for (let i = 0; i < 40; i++) { fin = await again.evaluate(async () => (await caches.keys()).filter(x => x.startsWith('eca:'))); if (fin.length === 1) break; await sleep(250); }
+  check('atualização: ao abrir o app de novo, a versão anterior é apagada do aparelho', fin.length === 1 && /-d$/.test(fin[0]), fin);
   check('sem erros no console (offline)', errs.length === 0, errs.slice(0, 3));
   await ctx.close(); sv.s.close(); fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+group('hospedagem (pastas, redirecionamentos e falhas do servidor)', async () => {
+  const copy = sub => { const t = fs.mkdtempSync(path.join(os.tmpdir(), 'eca-')); for (const d of sub) fs.cpSync(WWW, path.join(t, d), { recursive: true }); return t; };
+  const serveFn = async fn => { const s = http.createServer(fn); await new Promise(r => s.listen(0, '127.0.0.1', r)); return { s, url: `http://localhost:${s.address().port}/` }; };
+  const { handler } = await import(path.join(ROOT, 'tools/serve.mjs'));
+  const ready = async page => { await page.evaluate(() => navigator.serviceWorker.ready); await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20000 }); };
+  const keys = page => page.evaluate(async () => (await caches.keys()).filter(x => x.startsWith('eca:')).sort());
+  const appUp = async page => { await page.waitForFunction(() => window.__eca && document.documentElement.classList.contains('ec-on'), null, { timeout: 15000 }).catch(() => { }); return vis(page, '#tabs'); };
+  const bump = dir => { const f = path.join(dir, 'sw.js'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/const VERSION = '([^']+)'/, "const VERSION = '$1-b'")); };
+  const update = page => page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); try { await r.update(); } catch (e) { return String(e); } return 'ok'; });
+
+  /* A. dois apps no mesmo endereço, cada um em uma pasta */
+  {
+    const tmp = copy(['loja-a', 'loja-b']); const sv = await serveFn(handler(tmp));
+    const a = await open({ sw: true, url: sv.url + 'loja-a/', wait: 300 }); await ready(a.page);
+    const pb = await a.ctx.newPage(); await pb.addInitScript(t => { window.__ecNow = t; }, OPEN); await pb.goto(sv.url + 'loja-b/'); await ready(pb);
+    const k1 = await keys(a.page);
+    check('em uma pasta: cada app guarda o seu cache com o nome da pasta', k1.length === 2 && k1[0].startsWith('eca:/loja-a/:') && k1[1].startsWith('eca:/loja-b/:'), k1);
+    check('em uma pasta: manifest, ícones e arquivos saem da própria pasta', await a.page.evaluate(async () => { const m = document.querySelector('link[rel=manifest]').href; const j = await (await fetch(m)).json(); return /\/loja-a\/manifest\.webmanifest$/.test(m) && new URL(j.start_url, m).pathname === '/loja-a/' && new URL(j.scope, m).pathname === '/loja-a/' && (await fetch(new URL(j.icons[0].src, m))).ok; }));
+    bump(path.join(tmp, 'loja-b')); await update(pb);
+    let k2 = []; for (let i = 0; i < 40; i++) { k2 = await keys(pb); if (k2.some(k => /^eca:\/loja-b\/:.*-b$/.test(k))) break; await sleep(250); }
+    check('atualizar o app de uma pasta não apaga o da outra', k2.includes(k1[0]) && k2.filter(k => k.startsWith('eca:/loja-a/:')).length === 1 && k2.some(k => /^eca:\/loja-b\/:.*-b$/.test(k)), k2);
+    await a.ctx.setOffline(true);
+    await a.page.reload();
+    check('sem internet, o app da outra pasta continua abrindo', await appUp(a.page));
+    await tapTab(a.page, 'menu'); await a.page.waitForTimeout(900);
+    check('…e com as fotos', await a.page.evaluate(() => [...document.querySelectorAll('#cats .row img')].slice(0, 4).every(i => i.complete && i.naturalWidth > 0)));
+    check('sem erros no console (duas pastas)', a.errs.length === 0, a.errs.slice(0, 3));
+    await a.ctx.close(); sv.s.close(); fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  /* B. hospedagens que redirecionam: index.html → pasta (Cloudflare Pages, Netlify) e pasta → index.html */
+  for (const mode of ['index→pasta', 'pasta→index']) {
+    const tmp = copy(['.']); const h = handler(tmp);
+    const sv = await serveFn((req, res) => {
+      const p = new URL(req.url, 'http://x').pathname;
+      if (mode === 'index→pasta' && p === '/index.html') { res.writeHead(308, { location: '/' }).end(); return; }
+      if (mode === 'pasta→index' && p === '/') { res.writeHead(302, { location: '/index.html' }).end(); return; }
+      h(req, res);
+    });
+    const o = await open({ sw: true, url: sv.url, wait: 300 }); await ready(o.page);
+    const k = await keys(o.page);
+    check(`hospedagem que redireciona (${mode}): o app é guardado`, k.length === 1, k);
+    await o.ctx.setOffline(true);
+    await o.page.reload().catch(() => { });
+    check(`hospedagem que redireciona (${mode}): abre sem internet`, await appUp(o.page), await o.page.title().catch(() => ''));
+    await o.page.goto(sv.url + '?utm_source=ig#cardapio').catch(() => { });
+    check(`hospedagem que redireciona (${mode}): abre sem internet também com ?utm e #cardapio`, (await appUp(o.page)) && (await tabOf(o.page)) === 'menu');
+    await o.ctx.close(); sv.s.close(); fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  /* C. servidor com erro, outra página na mesma pasta e instalação que falha no meio */
+  {
+    const tmp = copy(['.']); const h = handler(tmp); let down = false;
+    fs.writeFileSync(path.join(tmp, 'outra.html'), '<!doctype html><meta charset="utf-8"><title>outra pagina</title><p id="outra">outra</p>');
+    const sv = await serveFn((req, res) => {
+      if (down && (req.headers.accept || '').includes('text/html')) { res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' }).end('<title>erro 503</title>servidor fora do ar'); return; }
+      h(req, res);
+    });
+    const o = await open({ sw: true, url: sv.url, wait: 300 }); await ready(o.page);
+    down = true;
+    await o.page.reload();
+    check('servidor com erro (503): o app abre pela cópia guardada, não a página de erro', (await appUp(o.page)) && !/503/.test(await o.page.title()), await o.page.title());
+    down = false;
+    await o.page.goto(sv.url + 'outra.html');
+    check('outra página da mesma pasta abre normalmente', (await o.page.title()) === 'outra pagina');
+    await o.ctx.setOffline(true);
+    await o.page.goto(sv.url).catch(() => { });
+    check('…e não toma o lugar do app na cópia guardada', await appUp(o.page), await o.page.title().catch(() => ''));
+    await o.page.goto(sv.url + 'outra.html').catch(() => { });
+    check('sem internet, um endereço desconhecido da pasta abre o app', await appUp(o.page));
+    await o.ctx.setOffline(false);
+    await o.page.goto(sv.url); await appUp(o.page);
+    /* nova versão publicada pela metade: falta um arquivo */
+    const k1 = await keys(o.page);
+    fs.renameSync(path.join(tmp, 'icons/icon-192.png'), path.join(tmp, 'icons/icon-192.png.sumiu'));   /* arquivo sem hash: é baixado de novo a cada versão */
+    bump(tmp); await update(o.page); await sleep(2500);
+    const k2 = await keys(o.page);
+    check('atualização publicada pela metade: a versão anterior continua inteira e nada fica pela metade', k2.length === 1 && k2[0] === k1[0], [k1, k2]);
+    await o.ctx.setOffline(true);
+    await o.page.reload().catch(() => { });
+    check('…e o app continua abrindo sem internet', (await appUp(o.page)) && await o.page.evaluate(async () => { await document.fonts.ready; return document.fonts.check('16px Figtree') && document.fonts.check('16px "Young Serif"'); }));
+    await o.ctx.close(); sv.s.close(); fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  /* D. hospedagem que manda o navegador guardar tudo por 10 minutos, a página inclusive (GitHub Pages).
+        Aqui o teste não intercepta a rede: interceptar desliga a memória do navegador, que é o que se quer testar */
+  {
+    const tmp = copy(['.']); const h = handler(tmp); const hits = {};
+    const sv = await serveFn((req, res) => {
+      const p = new URL(req.url, 'http://x').pathname; hits[p] = (hits[p] || 0) + 1;
+      const wh = res.writeHead.bind(res); res.writeHead = (code, headers) => wh(code, Object.assign({}, headers, { 'cache-control': 'public, max-age=600' }));
+      h(req, res);
+    });
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'allow' });
+    await ctx.addInitScript(t => { window.__ecNow = t; }, OPEN);
+    const page = await ctx.newPage(); const errs = []; page.on('pageerror', e => errs.push(e.message));
+    await page.goto(sv.url); await appUp(page); await ready(page); await page.waitForTimeout(1500);
+    const twice = Object.entries(hits).filter(([p, n]) => /\.[0-9a-f]{8,}\.[a-z0-9]+$/.test(p) && n > 1);
+    check('primeira visita: nenhum arquivo de nome fixo (fotos, fontes, 3D) é baixado duas vezes', twice.length === 0, twice.slice(0, 4));
+    /* a pessoa mexe no app (para ele não recarregar sozinho) e a loja publica um preço novo */
+    await tapTab(page, 'menu');
+    publish(tmp, '"p":"0.75"', '"p":"0.80"', 'b');
+    await update(page);
+    const okB = await settled(page, /-b$/);
+    await page.close();
+    const p2 = await ctx.newPage();
+    await p2.goto(sv.url); await appUp(p2);
+    check('página guardada pelo navegador: ao abrir de novo vale o preço novo, não a página velha', okB && /\$0\.80/.test(await priceOf(p2, 'pq')), [okB, await priceOf(p2, 'pq')]);
+    await ctx.setOffline(true);
+    await p2.close();
+    const p3 = await ctx.newPage();
+    await p3.goto(sv.url).catch(() => { }); 
+    check('…e sem internet também', (await appUp(p3)) && /\$0\.80/.test(await priceOf(p3, 'pq')), await priceOf(p3, 'pq').catch(() => ''));
+    check('sem erros (hospedagem com memória de 10 minutos)', errs.length === 0, errs.slice(0, 3));
+    await ctx.close(); sv.s.close(); fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  /* E. o armazenamento do aparelho dá defeito (leitura falha): com internet, o app segue pela rede */
+  {
+    const tmp = copy(['.']);
+    const swf = path.join(tmp, 'sw.js');
+    fs.writeFileSync(swf, "let __bad = false; const __open = CacheStorage.prototype.open;\nCacheStorage.prototype.open = function () { return __bad ? Promise.reject(new Error('cache com defeito')) : __open.apply(this, arguments); };\nself.addEventListener('message', e => { if (e.data === 'quebrar') __bad = true; });\n" + fs.readFileSync(swf, 'utf8'));
+    const sv = await serveFn(handler(tmp));
+    const o = await open({ sw: true, url: sv.url, wait: 300 }); await ready(o.page);
+    await o.page.evaluate(() => navigator.serviceWorker.controller.postMessage('quebrar')); await o.page.waitForTimeout(250);
+    await o.page.reload();
+    const up = await appUp(o.page);
+    await tapTab(o.page, 'menu'); await o.page.waitForTimeout(900);
+    const okPics = await o.page.evaluate(async () => { await document.fonts.ready; return document.fonts.check('16px Figtree') && [...document.querySelectorAll('#cats .row img')].slice(0, 4).every(i => i.complete && i.naturalWidth > 0); });
+    check('armazenamento do aparelho com defeito: o app abre pela rede, com fontes e fotos', up && okPics && o.errs.length === 0, o.errs.slice(0, 3));
+    await o.ctx.close(); sv.s.close(); fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 group('tamanhos de tela', async () => {
@@ -550,6 +966,35 @@ group('tamanhos de tela', async () => {
       check(tag + 'com pedido aberto em tela baixa, a dica de rolagem não cobre o letreiro', c.hint === 'none' || c.foot >= c.word - 2, c);
     }
     check(tag + 'sem erros no console', errs.length === 0, errs.slice(0, 3));
+    await ctx.close();
+  }
+  /* entalhe e cantos arredondados (áreas seguras de verdade, simuladas pelo navegador) */
+  const insets = async (page, ctx, i) => { const c = await ctx.newCDPSession(page); await c.send('Emulation.setSafeAreaInsetsOverride', { insets: i }); await page.waitForTimeout(300); };
+  {
+    const { page, ctx } = await open({ w: 844, h: 390 });
+    let ok = true; try { await insets(page, ctx, { left: 47, right: 47, bottom: 21 }); } catch (e) { ok = false; console.log('  (áreas seguras: este navegador não simula; verificação pulada)'); }
+    if (ok) {
+      await tapTab(page, 'menu');
+      await page.evaluate(() => { document.querySelector('#cats .row').scrollIntoView({ block: 'center', behavior: 'instant' }); }); await page.waitForTimeout(300);
+      const m = await page.evaluate(() => { const box = s => [...document.querySelectorAll(s)].filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.bottom > 0 && r.top < innerHeight; }).map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }); return { add: box('#cats .add, #cats .stp button'), img: box('#cats .row img'), q: box('#q'), tabs: box('.tab') }; });
+      const inside = a => a.length > 0 && a.every(r => r[0] >= 47 && r[1] <= 844 - 47);
+      check('celular deitado com entalhe: botões de adicionar, fotos e busca ficam fora do entalhe', inside(m.add) && inside(m.img) && inside(m.q) && inside(m.tabs), m);
+      check('celular deitado com entalhe: sem rolagem lateral', (await overflow(page)) === 0);
+      await page.click('#cats [data-add="xt"]'); await page.waitForTimeout(300);
+      const f = await rect(page, '#fab');
+      check('celular deitado com entalhe: "Ver pedido" fora do entalhe', f.left >= 47 && f.right <= 844 - 47, f);
+    }
+    await ctx.close();
+  }
+  {
+    const { page, ctx } = await open();
+    let ok = true; try { await insets(page, ctx, { top: 47, bottom: 34 }); } catch (e) { ok = false; }
+    if (ok) {
+      const h = await page.evaluate(() => { const t = s => Math.round(document.querySelector(s).getBoundingClientRect().top); return { brand: t('.mo-hd .brand'), lang: t('.mo-hd .lang'), hello: t('.mo-hello'), hd: Math.round(document.querySelector('.mo-hd').getBoundingClientRect().bottom) }; });
+      check('início: marca e idioma abaixo da barra de status', h.brand >= 47 && h.lang >= 47 && h.hello >= h.hd - 12, h);
+      await tapTab(page, 'store');
+      check('Loja: cabeçalho abaixo da barra de status', (await rect(page, '.atop .brand')).top >= 47);
+    }
     await ctx.close();
   }
 });
@@ -696,6 +1141,14 @@ group('situações especiais', async () => {
   check('pedido guardado com dado malicioso: é limpo e o contador fica certo', (await o.page.textContent('#tabN')) === '101' || (await o.page.textContent('#tabN')) === '99+', await o.page.textContent('#tabN'));
   check('sem erros com pedido guardado adulterado', o.errs.length === 0, o.errs.slice(0, 3));
   await o.ctx.close();
+  /* o script do aplicativo não carregou (falha de rede): a página volta a ser o site comum, com tudo ao alcance */
+  o = await open({ block: /\/app\.[0-9a-f]+\.js$/ });
+  const plain = await o.page.evaluate(() => ({ app: document.documentElement.classList.contains('app'), tabs: getComputedStyle(document.querySelector('#tabs')).display, menu: (() => { const r = document.querySelector('#cats').getBoundingClientRect(); return r.height > 500; })(), main: getComputedStyle(document.querySelector('main')).display, tall: document.documentElement.scrollHeight > 3000 }));
+  check('sem o script do app: vira o site comum (cardápio ao alcance, sem abas mortas)', !plain.app && plain.tabs === 'none' && plain.menu && plain.main !== 'none' && plain.tall, plain);
+  await o.page.evaluate(() => document.querySelector('#cats').scrollIntoView({ behavior: 'instant' })); await o.page.waitForTimeout(300);
+  await o.page.click('#cats [data-add="xt"]'); await o.page.waitForTimeout(300);
+  check('sem o script do app: dá para pedir pelo site', await vis(o.page, '#fab'));
+  await o.ctx.close();
   /* idioma guardado */
   o = await open({ storage: { 'ec3-lang': '"en"' } });
   check('idioma guardado em inglês: abas já abrem em inglês', (await o.page.locator('.tab span').allTextContents()).join('|') === 'Home|Menu|Order|Store');
@@ -719,6 +1172,13 @@ group('prévia em arquivo único', async () => {
   const href = await buildOrder(page);
   check('prévia: pedido chega ao link do WhatsApp', /^https:\/\/wa\.me\/12676160381/.test(href));
   check('prévia: não tenta instalar nem guardar offline', await page.evaluate(async () => !document.documentElement.dataset.sw && !document.querySelector('link[rel="manifest"]')));
+  {
+    const ip = await open({ url: 'file://' + ONE, wait: 700, ua: UA_IOS });
+    const semFaixa = !(await vis(ip.page, '#ibar'));
+    await tapTab(ip.page, 'store');
+    check('prévia no iPhone: não oferece instalar (ela não tem como ser instalada)', semFaixa && !(await vis(ip.page, '#instc')) && (await vis(ip.page, '.appv')));
+    await ip.ctx.close();
+  }
   check('prévia: sem erros no console', errs.length === 0, errs.slice(0, 3));
   await ctx.close();
 });
