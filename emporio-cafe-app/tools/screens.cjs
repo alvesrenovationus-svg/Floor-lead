@@ -74,7 +74,7 @@ const NOW = Date.UTC(2026, 11, 15, 17, 30, 0);
     const { ctx, page } = await open(1280, 800, 1, false);
     await page.evaluate(() => document.querySelector('#cardapio').scrollIntoView({ behavior: 'instant' })); await page.waitForTimeout(900);
     await page.click('#cats [data-add="cx"]'); await page.click('#cats [data-add="pq"]');
-    await page.evaluate(() => { const c = document.querySelector('#cardapio'); window.scrollTo({ top: c.getBoundingClientRect().top + scrollY - 8, behavior: 'instant' }); });
+    await page.evaluate(() => { const c = document.querySelector('#cats h2'), bar = document.querySelector('main > .bar'); window.scrollTo({ top: c.getBoundingClientRect().top + scrollY - (bar ? bar.offsetHeight : 0) - 56, behavior: 'instant' }); });
     await page.waitForTimeout(1500);
     await save(page, '4-computador', [OUT, EXTRA], 'jpeg');
     await ctx.close();
