@@ -1,0 +1,13 @@
+{
+  "appId": "com.emporiocafe.app",
+  "appName": "Empório Café",
+  "webDir": "www",
+  "backgroundColor": "#f3ebdb",
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "native",
+      "initialViewportFitValueHint": "cover",
+      "style": "LIGHT"
+    }
+  }
+}

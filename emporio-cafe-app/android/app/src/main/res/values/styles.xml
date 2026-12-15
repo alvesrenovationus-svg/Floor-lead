@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Base application theme. -->
+    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+        <item name="colorPrimary">@color/ec_coffee</item>
+        <item name="colorPrimaryDark">@color/ec_coffee</item>
+        <item name="colorAccent">@color/ec_coffee</item>
+    </style>
+
+    <!-- Theme of the activity once BridgeActivity.onCreate() has run. windowBackground is what shows
+         behind the WebView (and behind the system bars when Capacitor pads the WebView). -->
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:background">@null</item>
+        <item name="android:windowBackground">@color/ec_cream</item>
+    </style>
+
+    <!-- Launch (splash) theme: Android 12+ shows the launcher icon on windowSplashScreenBackground. -->
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/ec_cream</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+        <item name="android:background">@drawable/splash</item>
+    </style>
+</resources>

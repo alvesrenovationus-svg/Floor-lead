@@ -1,0 +1,10 @@
+# dependências (voltam com: npm install)
+node_modules/
+
+# APK e pacotes gerados (voltam com: npm run android)
+*.apk
+*.aab
+
+# chaves de assinatura nunca entram no repositório
+*.jks
+*.keystore

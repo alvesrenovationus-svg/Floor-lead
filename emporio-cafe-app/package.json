@@ -1,0 +1,24 @@
+{
+  "name": "emporio-cafe-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aplicativo do Empório Café (instalável pelo navegador + APK Android), gerado a partir do site de pedidos pelo WhatsApp.",
+  "type": "module",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "serve": "node tools/serve.mjs",
+    "test": "node tools/build.mjs && node tests/run.cjs",
+    "screens": "node tools/screens.cjs",
+    "android": "node tools/android.mjs",
+    "android:sync": "node tools/android.mjs --sem-apk"
+  },
+  "devDependencies": {
+    "sharp": "^0.35.6"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0"
+  }
+}

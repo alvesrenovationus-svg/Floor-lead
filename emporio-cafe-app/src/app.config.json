@@ -1,0 +1,26 @@
+{
+  "source": "fonte/Emporio-Cafe-5.0-site.html",
+  "version": "1.0.0",
+  "appId": "com.emporiocafe.app",
+  "name": "Empório Café",
+  "shortName": "Empório Café",
+  "description": "Padaria e café brasileiro em Philadelphia. Monte o pedido no cardápio e envie pronto pelo WhatsApp: delivery ou retirada na loja.",
+  "lang": "pt-BR",
+  "themeColor": "#f3ebdb",
+  "backgroundColor": "#f3ebdb",
+  "iconBackground": "#000000",
+  "categories": ["food", "shopping"],
+  "shortcuts": [
+    { "name": "Cardápio", "short_name": "Cardápio", "url": "./#cardapio" },
+    { "name": "Meu pedido", "short_name": "Pedido", "url": "./#pedido" }
+  ],
+  "textPatches": [
+    { "why": "o texto dizia que não precisava de aplicativo", "from": "Sem cadastro e sem aplicativo. O pedido chega na loja já escrito, pelo WhatsApp.", "to": "Sem cadastro. O pedido chega na loja já escrito, pelo WhatsApp." },
+    { "why": "idem, em inglês", "from": "No sign-up and no app. Your order reaches the store already written, on WhatsApp.", "to": "No sign-up. Your order reaches the store already written, on WhatsApp." },
+    { "why": "a mensagem para a loja diz de onde veio o pedido", "from": "Segue o pedido realizado pelo site.", "to": "Segue o pedido realizado pelo aplicativo." },
+    { "why": "pergunta do Zelle", "from": "Na hora de conferir o pedido, o site mostra o valor total.", "to": "Na hora de conferir o pedido, o aplicativo mostra o valor total." },
+    { "why": "pergunta do Zelle, em inglês", "from": "When you review your order, the site shows the total.", "to": "When you review your order, the app shows the total." },
+    { "why": "descrição da página", "from": "Peça pelo site e receba em casa ou retire na loja", "to": "Peça pelo aplicativo e receba em casa ou retire na loja" },
+    { "why": "aviso para navegador sem JavaScript", "from": "Para pedir pelo site, ative o JavaScript do navegador.", "to": "Para pedir pelo aplicativo, ative o JavaScript do navegador." }
+  ]
+}
